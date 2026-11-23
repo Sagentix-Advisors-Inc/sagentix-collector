@@ -82,11 +82,11 @@ Grype and Syft left because Trivy does both of their jobs here: `trivy image|fs 
 
 | Engine | Version (tag) | Licence | In the image | Collector reads it with |
 | --- | --- | --- | --- | --- |
-| Trivy | 0.76.0 (`v0.76.0`, built from source) | Apache-2.0 | `trivy image\ | fs\ | config --format json --output /out/trivy.json <target>`; the SBOM with `--format cyclonedx --output /out/sbom.json` | `--source trivy --trivy-report /out/trivy.json`; `--source syft --sbom-file /out/sbom.json` |
+| Trivy | 0.76.2 (`v0.76.2`, built from source) | Apache-2.0 | `trivy image\ | fs\ | config --format json --output /out/trivy.json <target>`; the SBOM with `--format cyclonedx --output /out/sbom.json` | `--source trivy --trivy-report /out/trivy.json`; `--source syft --sbom-file /out/sbom.json` |
 | Gitleaks | 8.30.1 (`v8.30.1`, built from source) | MIT | `gitleaks git --report-format json --report-path /out/gitleaks.json <repo>` | `--source gitleaks --gitleaks-report /out/gitleaks.json` |
 | OpenSSF Scorecard | 5.6.0 (`v5.6.0`, built from source) | Apache-2.0 | `scorecard --repo=<repo> --format=json > /out/scorecard.json` | `--source scorecard --scorecard-result /out/scorecard.json` |
 | ScubaGoggles | 1.0.1 (PyPI; tag `v1.0.1`) | CC0 1.0 | `scubagoggles gws --credentials <file> -o /out/scuba` | `--source scubagoggles --scubagoggles-results /out/scuba` |
-| OPA | 1.21.2 (`v1.21.2`, built from source) | Apache-2.0 | evaluates ScubaGoggles' Rego, and the `cloudflare` source's `--tofu-state` policies | no source of its own |
+| OPA | 1.22.2 (`v1.22.2`, built from source) | Apache-2.0 | evaluates ScubaGoggles' Rego, and the `cloudflare` source's `--tofu-state` policies | no source of its own |
 | Cinc Auditor | 7.2.1 (Debian 12 package; InSpec tag `v7.2.1`) | Apache-2.0 | runs the STIG profiles; `/opt/cinc-auditor` | `--source stig --stig-profile <p> --stig-target ssh://…` (the collector runs it) |
 | MITRE STIG profiles | five tags, see `THIRD_PARTY_NOTICES.md` | Apache-2.0 with MITRE's notice | `/opt/sagentix/stig/<profile>.tar.gz` | as above, or `--source stig --cinc-report <file>` |
 | Kubescape | 4.0.16 (`v4.0.16`, built from source) | Apache-2.0 | `kubescape scan framework nsa,mitre [<dir>] --use-artifacts-from /opt/kubescape/artifacts --format json --output /out/kubescape.json` | `--source kubescape --kubescape-report /out/kubescape.json` |

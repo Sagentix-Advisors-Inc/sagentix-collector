@@ -264,13 +264,13 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## Trivy
 
 - Project: https://github.com/aquasecurity/trivy
-- Version: 0.76.0 (git tag `v0.76.0`, commit 531360e5d2a88e732373f1614ba99a38738538b8)
+- Version: 0.76.2 (git tag `v0.76.2`, commit 3f6334d223b52188324af3b9923b4249cd206652)
 - Licence: Apache License 2.0
 - Copyright: Copyright 2019-2020 Aqua Security Software Ltd. (as stated in Trivy's NOTICE file; the LICENSE appendix keeps the template line `Copyright [yyyy] [name of copyright owner]`)
 - Used for: the runner image bundles `trivy` so a job can write the JSON report (`--format json`) that the `trivy` source (`src/sources/trivy.ts`) reads. `apps/sos-app/src/data/checks/trivy.json` names the checks.
-- Built from source: the runner image fetches the tag `v0.76.0` (commit 531360e5d2a88e732373f1614ba99a38738538b8) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
+- Built from source: the runner image fetches the tag `v0.76.2` (commit 3f6334d223b52188324af3b9923b4249cd206652) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
 
-The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v0.76.0` differs only in its appendix template. Trivy ships this NOTICE file at the tag, reproduced as distributed:
+The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v0.76.2` differs only in its appendix template. Trivy ships this NOTICE file at the tag, reproduced as distributed:
 
 ```text
 Trivy
@@ -329,14 +329,14 @@ The licence terms (sections 1 to 9 and the end of terms) are identical, word for
 ## Open Policy Agent (OPA)
 
 - Project: https://github.com/open-policy-agent/opa
-- Version: 1.21.2 (git tag `v1.21.2`, commit 3f7474e6b3c631821d8aac25ca444f7e75a56483)
+- Version: 1.22.2 (git tag `v1.22.2`, commit 482d9e368c2ddfed67ced59259fa6a247bb5f1e5)
 - Licence: Apache License 2.0
 - Copyright: none stated; the LICENSE appendix keeps the template line `Copyright {yyyy} {name of copyright owner}`
 - Used for: ScubaGoggles evaluates its Rego baselines with the bundled `opa`, and the `cloudflare` source (`src/sources/cloudflare/opa.ts`) runs `opa eval` over `iac/policy/cloudflare` when given `--tofu-state`.
-- Built from source: the runner image fetches the tag `v1.21.2` (commit 3f7474e6b3c631821d8aac25ca444f7e75a56483) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
+- Built from source: the runner image fetches the tag `v1.22.2` (commit 482d9e368c2ddfed67ced59259fa6a247bb5f1e5) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
 - OPA ships no NOTICE file at this tag.
 
-The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v1.21.2` differs only in its appendix template.
+The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v1.22.2` differs only in its appendix template.
 
 ## ScubaGoggles
 

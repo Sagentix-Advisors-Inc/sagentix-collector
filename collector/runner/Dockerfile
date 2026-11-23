@@ -25,19 +25,19 @@ ARG PROWLER_VERSION=5.47.0
 ARG GO_VERSION=1.27.3
 ARG GO_SHA256_AMD64=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
 ARG GO_SHA256_ARM64=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
-# https://github.com/aquasecurity/trivy/releases/tag/v0.76.0
-ARG TRIVY_VERSION=0.76.0
-ARG TRIVY_COMMIT=531360e5d2a88e732373f1614ba99a38738538b8
+# https://github.com/aquasecurity/trivy/releases/tag/v0.76.2
+ARG TRIVY_VERSION=0.76.2
+ARG TRIVY_COMMIT=3f6334d223b52188324af3b9923b4249cd206652
 # https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
 # https://github.com/ossf/scorecard/releases/tag/v5.6.0
 ARG SCORECARD_VERSION=5.6.0
 ARG SCORECARD_COMMIT=61e84743356275f6ffca23b1b2f2cb945e19eb96
-# https://github.com/open-policy-agent/opa/releases/tag/v1.21.2
+# https://github.com/open-policy-agent/opa/releases/tag/v1.22.2
 # ScubaGoggles 1.0.1 asks for OPA v1.18.2 or later (docs/installation/OPA.md at tag v1.0.1).
-ARG OPA_VERSION=1.21.2
-ARG OPA_COMMIT=3f7474e6b3c631821d8aac25ca444f7e75a56483
+ARG OPA_VERSION=1.22.2
+ARG OPA_COMMIT=482d9e368c2ddfed67ced59259fa6a247bb5f1e5
 # https://github.com/kubescape/kubescape/releases/tag/v4.0.16
 ARG KUBESCAPE_VERSION=4.0.16
 ARG KUBESCAPE_COMMIT=d0ea07bcd9d7ab1640dcd6527d0e68a34f10da0e
