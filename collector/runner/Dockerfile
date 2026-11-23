@@ -22,9 +22,9 @@ ARG PROWLER_VERSION=5.47.0
 # floors in go-module-fixes.txt. update_engines.py moves a version and its commit together; Go moves the day a new
 # patch release is out, since Go's point releases are its security releases.
 # Go: https://go.dev/dl/?mode=json (the sha256 of each linux archive), checked 2026-10-26.
-ARG GO_VERSION=1.27.3
-ARG GO_SHA256_AMD64=65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40
-ARG GO_SHA256_ARM64=a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49
+ARG GO_VERSION=1.27.4
+ARG GO_SHA256_AMD64=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+ARG GO_SHA256_ARM64=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
 # https://github.com/aquasecurity/trivy/releases/tag/v0.76.2
 ARG TRIVY_VERSION=0.76.2
 ARG TRIVY_COMMIT=3f6334d223b52188324af3b9923b4249cd206652

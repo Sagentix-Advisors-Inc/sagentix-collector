@@ -222,14 +222,14 @@ The licence text, as distributed with Prowler 5.47.0:
 ## Go
 
 - Project: https://go.dev (source https://github.com/golang/go)
-- Version: 1.27.3 (git tag `go1.27.3`, commit 2aae1000ea1d4b28923b96db28acf4e3b99d6aff)
+- Version: 1.27.4 (git tag `go1.27.4`, commit 2aae1000ea1d4b28923b96db28acf4e3b99d6aff)
 - Licence: BSD 3-Clause License
 - Copyright: Copyright 2009 The Go Authors.
 - Used for: compiling Trivy, Gitleaks, OpenSSF Scorecard, OPA and Kubescape in the runner image's build stage. The toolchain is not in the image; its runtime and standard library are inside each of those five binaries.
-- Downloaded from: https://go.dev/dl/go1.27.3.linux-amd64.tar.gz (SHA-256 65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40) and go1.27.3.linux-arm64.tar.gz (SHA-256 a06e99309dbcbdca1a8ccd2282c3ee146e55930886e26b4f1193269587165f49), as listed at https://go.dev/dl/?mode=json
+- Downloaded from: https://go.dev/dl/go1.27.4.linux-amd64.tar.gz (SHA-256 7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840) and go1.27.4.linux-arm64.tar.gz (SHA-256 3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92), as listed at https://go.dev/dl/?mode=json
 - Changes: none
 
-The licence text, as distributed with Go 1.27.3:
+The licence text, as distributed with Go 1.27.4:
 
 ```text
 Copyright 2009 The Go Authors.
