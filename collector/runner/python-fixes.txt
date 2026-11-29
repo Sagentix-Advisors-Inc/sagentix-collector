@@ -1,4 +1,4 @@
-# Python package floors for the runner image's environments (collector/runner/Dockerfile).
+# Python package floors for the runner image's environments, resolved into python-locks/ by lock_python.py.
 # <package> <minimum version> [advisories]. Written by go_fixes.py from a Trivy scan; a line only moves up.
 asteval 1.0.9 CVE-2026-55244 GHSA-9w56-46f6-3qhx
 h2 4.4.1 CVE-2026-71554

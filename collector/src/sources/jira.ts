@@ -19,7 +19,7 @@
 // GET /rest/api/3/search is marked deprecated there and is never called.
 
 import type { OptionSpec, OptionValue, Result, Source, SourceContext } from "../types.ts";
-import { Results, allSkipped, arr, httpWhy, isObj, scrub, str, withRetry, type HttpReply, type Obj } from "./shared-cloud.ts";
+import { optStr, Results, allSkipped, arr, httpWhy, isObj, scrub, str, withRetry, type HttpReply, type Obj } from "./shared-cloud.ts";
 
 export const JIRA_CHECKS = [
   "change_approval", "incident_sla", "security_issue_age",
@@ -74,7 +74,6 @@ const num = (v: OptionValue, d: number) => {
   const n = Number(typeof v === "string" ? v : NaN);
   return Number.isFinite(n) && n > 0 ? n : d;
 };
-const optStr = (v: OptionValue) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const short = (jql: string) => (jql.length > 120 ? `${jql.slice(0, 117)}...` : jql);
 const keysOf = (ks: string[]) => (ks.length ? ` (${ks.slice(0, MAX_KEYS).join(", ")}${ks.length > MAX_KEYS ? `, and ${ks.length - MAX_KEYS} more` : ""})` : "");
 

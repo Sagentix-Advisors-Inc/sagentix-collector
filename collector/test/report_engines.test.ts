@@ -69,10 +69,22 @@ test("trivy: a stale, foreign or unreadable report is skipped, never passed", as
   const old = { ...trivyImage([]), CreatedAt: daysAgo(45) };
   for (const f of [file(old), file({ matches: [] }), file("{nope", true), join(dir, "missing.json"), file({ ...trivyImage([]), SchemaVersion: 1 })]) {
     const rs = await run(trivy, { "trivy-report": f });
-    assert.ok(rs.length === 3 && rs.every((r) => r.result === "skipped"), JSON.stringify(rs));
+    assert.ok(rs.length === 4 && rs.every((r) => r.result === "skipped"), JSON.stringify(rs));
   }
   assert.ok((await run(trivy, {})).every((r) => r.result === "skipped"));
   assert.equal(one(await run(trivy, { "trivy-report": file(old), "trivy-max-age-days": "60" }), "trivy.image_no_critical_vulns").result, "pass");
+});
+
+test("trivy: db_current reads the database time from a client/server report or the saved `trivy version` output", async () => {
+  const created = daysAgo(1);
+  const at = (d: number) => new Date(Date.parse(created) - d * 86_400_000).toISOString();
+  const server = { ...trivyImage([]), CreatedAt: created, Trivy: { Version: "0.76.2", Server: { VulnerabilityDB: { Version: 2, UpdatedAt: at(1), NextUpdate: at(0.75) } } } };
+  assert.equal(one(await run(trivy, { "trivy-report": file(server) }), "trivy.db_current").result, "pass");
+  const plain = file({ ...trivyImage([]), CreatedAt: created });
+  const r = one(await run(trivy, { "trivy-report": plain }), "trivy.db_current");
+  assert.equal(r.result, "skipped"); assert.match(r.detail, /--trivy-version-report/);
+  const version = file({ Version: "0.76.2", VulnerabilityDB: { Version: 2, UpdatedAt: at(9), DownloadedAt: at(9) } });
+  assert.equal(one(await run(trivy, { "trivy-report": plain, "trivy-version-report": version }), "trivy.db_current").result, "fail");
 });
 
 // ── Grype (grype/presenter/json/testdata/snapshot/*.golden; models/vulnerability.go) ────────────────
@@ -103,6 +115,15 @@ test("grype: not a Grype report, or too old, gives skipped", async () => {
   const old = { ...grypeDoc([]), descriptor: { name: "grype", version: "0.92.0", timestamp: daysAgo(40) } };
   const r = one(await run(grype, { "grype-report": file(old) }), "grype.no_aged_fixable_critical_high");
   assert.equal(r.result, "skipped"); assert.match(r.detail, /40 days old/);
+});
+
+test("grype: db_current reads descriptor.db in both shapes (db.built to v0.89, db.status from v0.90)", async () => {
+  const ts = "2026-10-15T12:00:00Z";
+  const desc = (db: unknown) => ({ ...grypeDoc([]), descriptor: { name: "grype", version: "0.92.0", timestamp: ts, db } });
+  assert.equal(one(await run(grype, { "grype-report": file(desc({ status: { schemaVersion: "v6.1.0", built: "2026-10-14T03:00:00Z", valid: true }, providers: {} })) }), "grype.db_current").result, "pass");
+  assert.equal(one(await run(grype, { "grype-report": file(desc({ built: "2026-10-01T03:00:00Z", schemaVersion: 5 })) }), "grype.db_current").result, "fail");
+  assert.equal(one(await run(grype, { "grype-report": file(desc({ status: { built: "2026-10-14T03:00:00Z", valid: false, error: "checksum mismatch" } })) }), "grype.db_current").result, "fail");
+  assert.equal(one(await run(grype, { "grype-report": file(grypeDoc([])) }), "grype.db_current").result, "skipped");
 });
 
 // ── SBOMs (syft/format/{cyclonedxjson,spdxjson,syftjson}/testdata/snapshot/*.golden) ─────────────────

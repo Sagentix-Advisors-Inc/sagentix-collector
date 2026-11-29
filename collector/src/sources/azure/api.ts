@@ -101,7 +101,9 @@ export function fetchAzure(token: TokenSource, fetchFn: typeof fetch = fetch): A
   };
 }
 
-export interface ArmReply { status: number; json: unknown; reply: HttpReply }
+export interface ArmReply { status: number; json: unknown; reply: HttpReply;
+  /** Set when the "error" is a list left unfinished rather than a refused call (listAll); used as the skip reason. */
+  note?: string }
 
 export const okStatus = (s: number) => s >= 200 && s < 300;
 
@@ -120,23 +122,40 @@ export function armMessage(r: ArmReply): string {
   return r.reply.status === 0 ? r.reply.body.slice(0, 300) : "";
 }
 
+/** Pages read at most from one ARM list. ARM pages hold up to 1,000 items, so 200 pages is far past any subscription the
+ *  collector has met; it was 50 before W4-05. */
+export const ARM_MAX_PAGES = 200;
+
 /**
- * Every item of an ARM list, following nextLink (up to maxPages). Returns the first failing reply
- * instead when a page cannot be read. A nextLink off management.azure.com is not followed.
+ * Every item of an ARM list, following nextLink (up to maxPages), and whether a nextLink was still left at the end.
+ * Returns the first failing reply instead when a page cannot be read. A nextLink off management.azure.com is not
+ * followed, and counts as a list left unfinished. A list ends on the page that carries no nextLink.
  */
-export async function listAll(t: AzureTransport, url: string, maxPages = 50): Promise<{ items: Obj[] } | { error: ArmReply }> {
+export async function listPartial(t: AzureTransport, url: string, maxPages = ARM_MAX_PAGES): Promise<{ items: Obj[]; truncated: boolean; pages: number } | { error: ArmReply }> {
   const items: Obj[] = [];
-  let next: string | undefined = url;
-  for (let page = 0; next && page < maxPages; page++) {
+  let next: string | undefined = url, page = 0;
+  for (; next && page < maxPages; page++) {
     const r = await armGet(t, next);
     if (!okStatus(r.status) || !isObj(r.json) || !Array.isArray(r.json.value)) return { error: r };
     items.push(...(r.json.value as unknown[]).filter(isObj));
     const n = str(r.json.nextLink);
-    next = n && n.startsWith(`${ARM}/`) ? n : undefined;
+    if (n && !n.startsWith(`${ARM}/`)) return { items, truncated: true, pages: page + 1 };
+    next = n || undefined;
   }
-  return { items };
+  return { items, truncated: !!next, pages: page };
 }
 
+/**
+ * Every item of an ARM list, or why not. A list still carrying a nextLink after maxPages is not judged on its first
+ * part: it comes back as an error whose `note` says so, and the checks built on it are skipped with that note (before
+ * W4-05 the rest of the list was dropped without a word).
+ */
+export async function listAll(t: AzureTransport, url: string, maxPages = ARM_MAX_PAGES): Promise<{ items: Obj[] } | { error: ArmReply }> {
+  const r = await listPartial(t, url, maxPages);
+  if ("error" in r || !r.truncated) return r;
+  const note = `the list stopped after ${r.pages} page(s) and ${r.items.length} item(s) with a nextLink still left, so it was not judged on a partial list`;
+  return { error: { status: 0, json: null, reply: { status: 0, headers: {}, body: note }, note } };
+}
 /** "<resource group>/<name>" from an ARM id, for result resources. */
 export function rgName(id: unknown, name: unknown): string {
   const m = typeof id === "string" ? /\/resourceGroups\/([^/]+)\//i.exec(id) : null;

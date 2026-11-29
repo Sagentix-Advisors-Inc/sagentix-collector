@@ -32,6 +32,8 @@ export interface AwsRequest {
 export interface AwsTransport {
   send(req: AwsRequest): Promise<HttpReply>;
   sleep?: (ms: number) => Promise<void>;
+  /** The backoff jitter's randomness (default Math.random); tests pass a fixed one. */
+  random?: () => number;
 }
 
 export const READ_ACTION = /^(Get|List|Describe)[A-Za-z]+$/;
@@ -182,7 +184,7 @@ export class Aws {
   readonly retry: RetryOptions;
   constructor(t: AwsTransport, retry: RetryOptions = {}) {
     this.t = t;
-    this.retry = { sleep: t.sleep, throttled: isThrottled, ...retry };
+    this.retry = { sleep: t.sleep, random: t.random, throttled: isThrottled, ...retry };
   }
   send(req: AwsRequest): Promise<HttpReply> { return withRetry(() => this.t.send(req), this.retry); }
 

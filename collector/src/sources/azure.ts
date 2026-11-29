@@ -41,7 +41,7 @@ export const azure: Source = {
     if (!subs.length) {
       const r = await listAll(t, `${ARM}/subscriptions?api-version=${API.subscriptions}`);
       if ("error" in r) {
-        const reason = `subscriptions not listable: ${httpWhy(r.error.reply, armMessage(r.error))}; give --azure-subscription`;
+        const reason = `subscriptions not listable: ${r.error.note ?? httpWhy(r.error.reply, armMessage(r.error))}; give --azure-subscription`;
         ctx.warn(`azure: ${reason}`);
         return scrub(allSkipped("azure", AZURE_CHECKS, "subscription (list)", reason), secrets);
       }

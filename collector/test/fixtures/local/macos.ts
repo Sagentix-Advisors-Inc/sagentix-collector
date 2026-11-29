@@ -34,6 +34,9 @@ export const PMSET_CUSTOM = (battery: number, ac: number) =>
   `Battery Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n displaysleep         ${battery}\n sleep                1\n` +
   `AC Power:\n Sleep On Power Button 1\n lowpowermode         0\n standby              1\n displaysleep         ${ac}\n sleep                1\n`;
 
+/** A managed com.apple.systemuiserver payload (github.com/apple/device-management, mdm/profiles/com.apple.systemuiserver.yaml). */
+export const MOUNT_CONTROLS = (ext: string[]) => `<?xml version="1.0"?><plist version="1.0"><dict><key>mount-controls</key><dict><key>harddisk-external</key><array>${ext.map((v) => `<string>${v}</string>`).join("")}</array></dict></dict></plist>`;
+
 export function fake(over: Record<string, Run> = {}): { exec: MacExec; calls: string[] } {
   const calls: string[] = [];
   const base: Record<string, Run> = {
@@ -52,6 +55,9 @@ export function fake(over: Record<string, Run> = {}): { exec: MacExec; calls: st
     "/usr/bin/pmset -g custom": ok(PMSET_CUSTOM(2, 10)),
     "/usr/bin/defaults -currentHost read com.apple.screensaver idleTime": ok("300\n"),
     "/usr/bin/defaults export /Library/Preferences/com.apple.loginwindow -": ok(plist({ GuestEnabled: false })),
+    // `profiles status -type enrollment` as a non-root user on macOS 27.2.1 (run 2026-11-28 on an unmanaged Mac; "Yes" here).
+    "/usr/bin/profiles status -type enrollment": ok("Enrolled via DEP: Yes\nMDM enrollment: Yes (User Approved)\n"),
+    "/usr/bin/defaults export /Library/Managed Preferences/com.apple.systemuiserver -": ok(MOUNT_CONTROLS(["deny", "eject"])),
     "/usr/bin/defaults export /Library/Preferences/com.apple.TimeMachine -": ok(tmPlist("Encrypted", "2026-10-16T23:16:25Z")),
     "/Applications/Carbon Copy Cloner.app/Contents/MacOS/ccc -h -c -d": ok(CCC),
     "/usr/sbin/diskutil info -plist /Volumes/CCC-Anna-B": DISK(true),

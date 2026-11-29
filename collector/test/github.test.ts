@@ -183,3 +183,30 @@ test("github: only api.github.com's own path picks a per-owner token; a look-ali
   assert.equal(seen[0], "Bearer github_pat_BOB_0123456789");
   assert.ok(!seen.slice(1).includes("Bearer github_pat_BOB_0123456789"), "a look-alike host never gets the per-owner token");
 });
+
+test("github: dependency review counts a required status check named for it, by name, and a workflow that does not use the action fails", async () => {
+  const named = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/rules/branches/main`]: ok([{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "dependency-review" }] } }]) }));
+  const r = of(named, "github.dependency_review_gate").find((x) => x.resource === "repo acme/api branch main")!;
+  assert.equal(r.result, "pass", r.detail);
+  assert.match(r.detail, /by name only/);
+  const other = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(),
+    "/repos/acme/.github/contents/.github/workflows/dependency-review.yml": ok({ type: "file", encoding: "base64", content: Buffer.from("jobs: { lint: {} }").toString("base64") }) }));
+  assert.equal(of(other, "github.dependency_review_gate").find((x) => x.resource === "repo acme/api branch main")!.result, "fail");
+  const hidden = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), "/repositories/4242": res(404, { message: "Not Found" }) }));
+  assert.equal(of(hidden, "github.dependency_review_gate").find((x) => x.resource === "repo acme/api branch main")!.result, "skipped");
+});
+
+test("github: the owner's default SECURITY.md in its .github repository counts; unreadable contents are skipped", async () => {
+  const dflt = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/contents/SECURITY.md`]: res(404, { message: "Not Found" }),
+    "/repos/acme/.github/contents/SECURITY.md": ok({ type: "file", path: "SECURITY.md" }) }));
+  const r = of(dflt, "github.security_policy_present").find((x) => x.resource === "repo acme/api")!;
+  assert.equal(r.result, "pass", r.detail);
+  assert.match(r.detail, /acme\/\.github/);
+  const denied = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/contents/SECURITY.md`]: res(403, { message: "Resource not accessible" }) }));
+  assert.equal(of(denied, "github.security_policy_present").find((x) => x.resource === "repo acme/api")!.result, "skipped");
+});
+
+test("github: without readable rulesets the code-scanning gate is skipped, never failed", async () => {
+  const rs = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/rules/branches/main`]: res(403, { message: "Resource not accessible" }) }));
+  assert.equal(of(rs, "github.code_scanning_merge_gate").find((x) => x.resource === "repo acme/api branch main")!.result, "skipped");
+});

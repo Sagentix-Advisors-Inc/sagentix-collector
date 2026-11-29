@@ -15,11 +15,15 @@ export const MAX_RESOURCE = 300;
 export const COLLECTOR_VERSION: string =
   (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
+/** One source of the run. `reports` lists the engine reports it read, by SHA-256, so the signature covers them (W4-05);
+ *  sos-app keeps the signed body whole for the assessor and reads nothing else from this list. */
+export interface PayloadSource { source: string; scope: string; reports?: { file: string; sha256: string; bytes: number }[] }
+
 export interface Payload {
   format: typeof FORMAT;
   issuedAt: string;
   nonce: string;
-  collector: { version: string; sources: { source: string; scope: string }[] };
+  collector: { version: string; sources: PayloadSource[] };
   results: Result[];
 }
 
@@ -67,7 +71,7 @@ export function splitResults(results: Result[], maxCount: number = MAX_RESULTS, 
   return out;
 }
 
-export function buildPayload(o: { issuedAt: string; sources: { source: string; scope: string }[]; results: Result[]; nonce?: string }): Payload {
+export function buildPayload(o: { issuedAt: string; sources: PayloadSource[]; results: Result[]; nonce?: string }): Payload {
   return {
     format: FORMAT,
     issuedAt: o.issuedAt,

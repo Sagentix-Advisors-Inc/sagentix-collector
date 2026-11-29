@@ -2,6 +2,7 @@
 // metadata), unknown checks dropped, the subprocess path with a fake `prowler`, and push splitting.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,7 @@ import { EXIT, main } from "../src/cli.ts";
 import { DEFAULT_CATALOG_DIR, loadCatalog } from "../src/catalog.ts";
 import { generateKeyPair } from "../src/keys.ts";
 import { MAX_RESULTS, splitResults } from "../src/payload.ts";
-import { REFUSED_ARGS, authArgs, parseOcsf, prowler, prowlerEnv, splitArgs } from "../src/sources/prowler.ts";
+import { REFUSED_ARGS, authArgs, judgeFinding, outcomeOf, parseOcsf, prowler, prowlerEnv, splitArgs } from "../src/sources/prowler.ts";
 import type { Result, Source } from "../src/types.ts";
 import { capture } from "./helpers.ts";
 
@@ -80,8 +81,9 @@ test("MANUAL becomes skipped; findings on one check and resource merge, fail fir
   ]), "aws", known);
   assert.equal(results.length, 2);
   assert.equal(results[0].result, "fail");
-  assert.equal(results[0].detail, "ok for [email] | not ok");
+  assert.equal(results[0].detail, "1 of 3 findings on this resource failed, 2 passed: ok for [email] | not ok");
   assert.equal(results[1].result, "skipped");
+  assert.equal(results[1].detail, "MANUAL: Prowler cannot judge this check automatically; a person must: look");
   assert.equal(summary.merged, 2);
   assert.equal(summary.manual, 1);
   assert.deepEqual(summary.droppedChecks, ["prowler.aws.made_up_check"]);
@@ -112,7 +114,11 @@ test("--prowler-output reads a customer's OCSF file; the stderr summary counts w
   assert.equal(await main([...dry, "--prowler-output", FIXTURE], c.deps), EXIT.ok, c.stderr.join("\n"));
   const r = JSON.parse(c.stdout.join("\n"));
   assert.equal(r.payload.results.length, 7);
-  assert.deepEqual(r.payload.collector.sources, [{ source: "prowler", scope: "Prowler aws findings from a json-ocsf file" }]);
+  // The OCSF file read is bound to the signed push by its SHA-256 (W4-05).
+  const bytes = readFileSync(FIXTURE);
+  assert.deepEqual(r.payload.collector.sources, [{ source: "prowler", scope: "Prowler aws findings from a json-ocsf file",
+    reports: [{ file: "prowler_aws.ocsf.json", sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength }] }]);
+  assert.match(c.stderr.join("\n"), /read prowler_aws\.ocsf\.json \(\d+ bytes, SHA-256 [0-9a-f]{64}\)/);
   assert.match(c.stderr.join("\n"), /prowler: 9 findings; 7 results .* 2 findings dropped from 2 checks not in the catalogue/);
 });
 
@@ -241,4 +247,25 @@ test("a refused second push stops the run, exits 4 and says the first was accept
   assert.equal(await main([...push, "--source", "prowler"], c.deps), EXIT.refused);
   assert.equal(n, 2);
   assert.match(c.stderr.join("\n"), /push 2 of 2; pushes 1 to 1 were accepted\) \(HTTP 409\)/);
+});
+
+test("a muted finding is told apart from a MANUAL one, and keeps Prowler's own verdict in its detail (W4-05)", () => {
+  const f = (status: string, status_code: string, detail: string, uid: string) => ({
+    metadata: { event_code: "iam_root_mfa_enabled" }, status, status_code, status_detail: detail,
+    resources: [{ uid }], cloud: { account: { uid: "123456789012" } }, unmapped: { provider: "aws" },
+  });
+  const { results, summary } = parseOcsf(JSON.stringify([
+    f("Suppressed", "FAIL", "root has no MFA", "arn:a"), f("New", "MANUAL", "check by hand", "arn:b"), f("New", "WEIRD", "", "arn:c"),
+    f("Suppressed", "FAIL", "again", "arn:d"), f("New", "MANUAL", "", "arn:d"), f("New", "", "x", "arn:d"),
+  ]), "aws", known);
+  const by = Object.fromEntries(results.map((r) => [r.resource, r]));
+  assert.equal(by["arn:a"].result, "skipped");
+  assert.equal(by["arn:a"].detail, "muted in Prowler (status Suppressed; status_code FAIL): root has no MFA");
+  assert.match(by["arn:b"].detail, /^MANUAL: /);
+  assert.equal(by["arn:c"].detail, 'status_code "WEIRD" is neither PASS, FAIL nor MANUAL');
+  assert.match(by["arn:d"].detail, /^0 of 3 findings on this resource failed, 1 muted, 1 manual, 1 not judged: /);
+  assert.equal(summary.muted, 2);
+  assert.equal(summary.manual, 2);
+  assert.equal(outcomeOf({ status: "Suppressed", status_code: "PASS" }), "skipped");
+  assert.deepEqual(judgeFinding({ status_code: "pass" }), { result: "pass", code: "PASS" });
 });

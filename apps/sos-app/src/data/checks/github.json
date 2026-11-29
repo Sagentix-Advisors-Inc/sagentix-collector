@@ -124,6 +124,24 @@
    "title": "Code scanning has produced at least one analysis",
    "scope": "That an analysis exists, not its findings; skipped when GitHub Advanced Security is not licensed for a private repository.",
    "evidenceType": "Report"
+  },
+  {
+   "id": "github.code_scanning_merge_gate",
+   "title": "A ruleset blocks merges to the default branch until code scanning results pass",
+   "scope": "Active ruleset rules on the default branch, repository or organization level; the thresholds set, not the findings. Rulesets need GitHub Pro, Team or Enterprise for a private repository.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "github.dependency_review_gate",
+   "title": "Pull requests to the default branch must pass dependency review",
+   "scope": "A required workflow using actions/dependency-review-action, or a required status check named for dependency review (by name only). Dependency review needs GitHub Code Security or Advanced Security on a private repository.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "github.security_policy_present",
+   "title": "The repository has a security policy (SECURITY.md)",
+   "scope": "SECURITY.md at the root, docs/ or .github/, or the owner's default in its .github repository; that the file exists, not what it says.",
+   "evidenceType": "Policy"
   }
  ]
 }

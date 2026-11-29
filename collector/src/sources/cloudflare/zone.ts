@@ -22,7 +22,7 @@
 // challenges visitors by IP reputation any more, so a pass on "medium" or a fail on "off" would show nothing.
 
 import type { Outcome, Read, Result } from "../../types.ts";
-import { arr, getAll, isObj, ok, resultOf, safeGet, str, why, type CfResponse, type CloudflareApi, type Obj } from "./api.ts";
+import { arr, cutNote, getAll, isObj, ok, resultOf, safeGet, str, why, type CfResponse, type CloudflareApi, type Obj } from "./api.ts";
 
 export const ZONE_CHECKS = [
   "min_tls_version", "tls_1_3", "always_use_https", "automatic_https_rewrites", "ssl_mode", "hsts",
@@ -229,8 +229,9 @@ export async function zoneChecks(api: CloudflareApi, zoneId: string, now: Date):
 }
 
 async function certificatePacks(api: CloudflareApi, zoneId: string, out: Out, now: Date): Promise<void> {
-  const packs = await getAll(api, `/zones/${enc(zoneId)}/ssl/certificate_packs`, 50, 10);
+  const packs = await getAll(api, `/zones/${enc(zoneId)}/ssl/certificate_packs`);
   if ("error" in packs) return out.skip("edge_certificates_valid", packs.error, "certificate packs");
+  if (packs.truncated) out.add("edge_certificates_valid", "skipped", cutNote("certificate pack", packs), out.resource, { method: "config-read", itemsRead: packs.items.length, pagesRead: packs.pages, complete: false });
   const list = packs.items.filter(isObj);
   if (!list.length) return out.add("edge_certificates_valid", "fail", "no edge certificate pack on the zone; HTTPS through Cloudflare needs one");
   for (const p of list) {
@@ -264,14 +265,16 @@ function cfErrorCodes(r: CfResponse): number[] {
 }
 
 async function customHostnames(api: CloudflareApi, zoneId: string, out: Out, zoneMinTls: unknown): Promise<void> {
-  const hs = await getAll(api, `/zones/${enc(zoneId)}/custom_hostnames`, 50, 40);
+  const hs = await getAll(api, `/zones/${enc(zoneId)}/custom_hostnames`);
   // Cloudflare error 1404, "No quota has been allocated for this zone or for this account": the zone is not on Cloudflare
   // for SaaS, so it has no custom hostnames to judge (sagentix-ops.com, 2026-11-09). Not applicable, not a refusal.
   if ("error" in hs && cfErrorCodes(hs.error).includes(1404)) return out.add("custom_hostname_min_tls", "skipped", "not applicable: the zone does not use Cloudflare for SaaS, so it has no custom hostnames");
   if ("error" in hs) return out.skip("custom_hostname_min_tls", hs.error, "custom hostnames (Cloudflare for SaaS)");
   const list = hs.items.filter(isObj);
   if (!list.length) return out.add("custom_hostname_min_tls", "skipped", "the zone has no custom hostnames");
-  // A list cut at 40 pages leaves hostnames unseen: every result from it says so (format 3, complete: false).
+  // A list cut at CF_MAX_PAGES leaves hostnames unseen: every result from it says so (format 3, complete: false), and one
+  // explicit skipped result stands for the hostnames never read.
+  if (hs.truncated) out.add("custom_hostname_min_tls", "skipped", cutNote("custom hostname", hs), out.resource, { method: "config-read", itemsRead: hs.items.length, pagesRead: hs.pages, complete: false });
   const read: Read = { method: "config-read", itemsRead: hs.items.length, pagesRead: hs.pages, complete: !hs.truncated };
   for (const h of list) {
     const set = isObj(h.ssl) && isObj(h.ssl.settings) ? h.ssl.settings.min_tls_version : undefined;
@@ -280,7 +283,7 @@ async function customHostnames(api: CloudflareApi, zoneId: string, out: Out, zon
     out.add("custom_hostname_min_tls", v === undefined ? "skipped" : pass ? "pass" : "fail",
       v === undefined
         ? "no min_tls_version on the hostname and the zone's could not be read"
-        : `min_tls_version is ${j(v)}${set === undefined ? " (not set on the hostname; the zone's value applies)" : ""}; 1.2 or 1.3 required${hs.truncated ? "; the hostname list stopped at 40 pages" : ""}`,
+        : `min_tls_version is ${j(v)}${set === undefined ? " (not set on the hostname; the zone's value applies)" : ""}; 1.2 or 1.3 required${hs.truncated ? `; the hostname list stopped at ${hs.pages} pages` : ""}`,
       `custom hostname ${String(h.hostname ?? h.id ?? "?")}`, { ...read, expected: "1.2 or 1.3", observed: v === undefined ? undefined : String(v) });
   }
 }

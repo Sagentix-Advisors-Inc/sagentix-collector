@@ -68,6 +68,12 @@
    "title": "Every backup drive this Mac writes to is encrypted",
    "scope": "Time Machine destinations' encryption state and FileVault on each connected Carbon Copy Cloner destination (a drive that is away is not judged). Whether Backblaze uses a private encryption key cannot be read on the Mac and is left to a person. Where the drives are stored is not shown.",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "macos.removable_media_restricted",
+   "title": "External storage is denied or read-only by device management",
+   "scope": "Fails on a Mac with no MDM enrollment; passes on a managed systemuiserver mount-controls payload that denies or makes external disks read-only; a Disk Management declaration is not readable without root, so it is skipped.",
+   "evidenceType": "Configuration"
   }
  ]
 }

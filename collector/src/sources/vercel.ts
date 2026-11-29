@@ -40,7 +40,7 @@
 // Personal data: counts and Vercel user ids only, never an email.
 
 import type { Result, Source, SourceContext } from "../types.ts";
-import {
+import { optList,
   Emitter, enc, fetchRest, firstIds, getAll, intOpt, isObj, ok, realSleep, redact, str, withRetry,
   type HttpResponse, type RestApi, type Sleep,
 } from "./readonly_http.ts";
@@ -165,7 +165,7 @@ export async function vercelChecks(api: RestApi, o: VercelOptions, warn: (s: str
   return out.results;
 }
 
-const listOpt = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((s) => String(s).split(",")).map((s) => s.trim()).filter(Boolean);
+const listOpt = optList;
 
 export const vercel: Source = {
   name: "vercel",

@@ -43,7 +43,7 @@ import { basename } from "node:path";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import type { Result, Source, SourceContext } from "../types.ts";
 import { arr, isObj, str, Results } from "./shared-cloud.ts";
-import { MAX_REPORT_BYTES, bySeverity, idList, paths, posNum, readJsonFile } from "./report_files.ts";
+import { MAX_REPORT_BYTES, attestReport, bySeverity, idList, paths, posNum, readJsonFile } from "./report_files.ts";
 
 export const VULNSCAN_CHECKS = ["authenticated_coverage", "scan_recent", "findings_within_sla"] as const;
 type C = (typeof VULNSCAN_CHECKS)[number];
@@ -98,7 +98,9 @@ function readText(path: string): { text: string } | { error: string } {
     const st = fstatSync(fd);
     if (!st.isFile()) return { error: `${basename(path)} is not a file` };
     if (st.size > MAX_REPORT_BYTES) return { error: `${basename(path)} is larger than ${MAX_REPORT_BYTES / 1024 / 1024} MB` };
-    let t = readFileSync(fd, "utf8");
+    const buf = readFileSync(fd);
+    attestReport(path, buf);   // bound to the push by its SHA-256 (W4-05)
+    let t = buf.toString("utf8");
     if (t.charCodeAt(0) === 0xfeff) t = t.slice(1);
     return { text: t };
   } catch (e) { return { error: `${basename(path)} not readable (${(e as NodeJS.ErrnoException).code ?? "error"})` }; } finally { closeSync(fd); }

@@ -64,13 +64,19 @@ export async function safeGet(api: CloudflareApi, path: string): Promise<CfRespo
   try { return await api.get(path); } catch (e) { return { status: 0, body: { success: false, errors: [{ message: `request failed: ${String(e)}` }] } }; }
 }
 
+/** Pages read at most from one list (50 items a page). Was 40 before W4-05, and callers asked for as few as 10. */
+export const CF_MAX_PAGES = 200;
+
+export type CfList = { items: unknown[]; truncated: boolean; pages: number; totalPages?: number };
+
 /**
  * Every item of a page/per_page list endpoint. Stops at result_info.total_pages, at a short page,
  * or after maxPages. Returns the first failing response instead when a page cannot be read.
  */
-export async function getAll(api: CloudflareApi, path: string, perPage = 50, maxPages = 40): Promise<{ items: unknown[]; truncated: boolean; pages: number } | { error: CfResponse }> {
+export async function getAll(api: CloudflareApi, path: string, perPage = 50, maxPages = CF_MAX_PAGES): Promise<CfList | { error: CfResponse }> {
   const items: unknown[] = [];
   const sep = path.includes("?") ? "&" : "?";
+  let totalPages: number | undefined;
   for (let page = 1; page <= maxPages; page++) {
     const r = await safeGet(api, `${path}${sep}per_page=${perPage}&page=${page}`);
     if (!ok(r) || !Array.isArray(resultOf(r))) return { error: r };
@@ -78,11 +84,16 @@ export async function getAll(api: CloudflareApi, path: string, perPage = 50, max
     items.push(...list);
     const info = isObj(r.body) && isObj(r.body.result_info) ? r.body.result_info : {};
     const total = Number(info.total_pages);
-    if (Number.isFinite(total) && total > 0 ? page >= total : list.length < perPage) return { items, truncated: false, pages: page };
+    if (Number.isFinite(total) && total > 0) totalPages = total;
+    if (totalPages !== undefined ? page >= totalPages : list.length < perPage) return { items, truncated: false, pages: page };
   }
   // maxPages read and the list did not say it ended: what follows was never seen (format 3 sends complete: false).
-  return { items, truncated: true, pages: maxPages };
+  return { items, truncated: true, pages: maxPages, ...(totalPages !== undefined ? { totalPages } : {}) };
 }
+
+/** The skip reason for a list left unfinished: how far it was read, and how far result_info.total_pages says it goes. */
+export const cutNote = (what: string, l: CfList): string =>
+  `the ${what} list stopped after ${l.pages} page(s) and ${l.items.length} item(s)${l.totalPages !== undefined ? ` of ${l.totalPages} page(s) (result_info.total_pages)` : " with more pages left"}, so it was not judged as a whole`;
 
 /** Go-style duration ("24h", "2h45m", "30m", "300ms") in seconds; undefined when it does not parse. */
 export function durationSeconds(s: string): number | undefined {

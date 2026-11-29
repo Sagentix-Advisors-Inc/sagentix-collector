@@ -6,13 +6,17 @@
 #
 # The build context is the repository root, cut down by Dockerfile.dockerignore beside this file (BuildKit
 # reads it instead of the root .dockerignore). No secret is baked in: credentials and the signing key
-# arrive as environment variables at `docker run` time. Pin all three base images by digest in your registry.
+# arrive as environment variables at `docker run` time.
 # Builds for linux/amd64 and linux/arm64 (TARGETARCH); any other architecture stops the build.
 
-ARG NODE_IMAGE=node:24-bookworm-slim
-ARG PYTHON_IMAGE=python:3.13-slim-bookworm
-ARG FETCH_IMAGE=debian:bookworm-slim
-ARG PROWLER_VERSION=5.47.0
+# The three base images, each pinned to its multi-platform index digest so a rebuild gets the same bytes. The tag stays
+# for the reader; Docker resolves the digest alone. Debian's security fixes arrive by moving a digest, never by an
+# `apt-get upgrade` inside the build: `update_engines.py bases` reads each tag's current digest from Docker Hub and
+# rewrites these lines (engine-updates.yml on every engine update, engine-module-fixes.yml weekly).
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+ARG PYTHON_IMAGE=python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+ARG FETCH_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG PROWLER_VERSION=5.52.0
 
 # Go and the engines built from source (Stéphane, 2026-10-26: "build those tools yourself with a current go version -
 # and of course find a way to keep everything up to date - less tools the better and less weaknesses the better").
@@ -34,14 +38,16 @@ ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
 # https://github.com/ossf/scorecard/releases/tag/v5.6.0
 ARG SCORECARD_VERSION=5.6.0
 ARG SCORECARD_COMMIT=61e84743356275f6ffca23b1b2f2cb945e19eb96
-# https://github.com/open-policy-agent/opa/releases/tag/v1.22.2
+# https://github.com/open-policy-agent/opa/releases/tag/v1.22.4
 # ScubaGoggles 1.0.1 asks for OPA v1.18.2 or later (docs/installation/OPA.md at tag v1.0.1).
-ARG OPA_VERSION=1.22.2
-ARG OPA_COMMIT=482d9e368c2ddfed67ced59259fa6a247bb5f1e5
+ARG OPA_VERSION=1.22.4
+ARG OPA_COMMIT=ba39415db4b3c90cd68942a74b3cc2223ec2b23c
 # https://github.com/kubescape/kubescape/releases/tag/v4.0.16
 ARG KUBESCAPE_VERSION=4.0.16
 ARG KUBESCAPE_COMMIT=d0ea07bcd9d7ab1640dcd6527d0e68a34f10da0e
-# ScubaGoggles from PyPI; the SHA-256 is the wheel digest in https://pypi.org/pypi/scubagoggles/1.0.1/json
+# ScubaGoggles from PyPI; the SHA-256 is the wheel digest in https://pypi.org/pypi/scubagoggles/1.0.1/json. The wheel
+# installs from python-locks/scubagoggles.txt, and the build fails unless that lock carries this digest (SCUBAGOGGLES_WHEEL_URL
+# names the file update_engines.py checked).
 ARG SCUBAGOGGLES_VERSION=1.0.1
 ARG SCUBAGOGGLES_WHEEL_URL=https://files.pythonhosted.org/packages/6e/23/9cacc45e30c1253e235f372468505330aaef16c0cc5d1559b0d34e5606c2/scubagoggles-1.0.1-py3-none-any.whl
 ARG SCUBAGOGGLES_WHEEL_SHA256=0fcbbc73f2c646fb6b01ec8a1a068954684a6022d0a7a32b3b21bba9f408bdc9
@@ -53,7 +59,8 @@ ARG REGOLIBRARY_MITRE_SHA256=66ede046cacd778b80b1afd6432288b7cb5ba44f10b6dd39f99
 ARG REGOLIBRARY_ATTACK_TRACKS_SHA256=80f3db3161aee990a8bab7fa0261576123fb7acf9654c595e7a47bdab339a6bb
 ARG REGOLIBRARY_CONFIG_INPUTS_SHA256=6b78fae941db97d00780898da40581168303985e6dae0c74799f2c0a6ff5a8b6
 ARG REGOLIBRARY_EXCEPTIONS_SHA256=d0b662af82db3fd6b2d8a242e1c7a46f47941ac7c298c2525481f817d928ddc3
-# Checkov from PyPI; the SHA-256 is the wheel digest in https://pypi.org/pypi/checkov/3.3.29/json
+# Checkov from PyPI; the SHA-256 is the wheel digest in https://pypi.org/pypi/checkov/3.3.29/json, held against
+# python-locks/checkov.txt the same way.
 ARG CHECKOV_VERSION=3.3.29
 ARG CHECKOV_WHEEL_URL=https://files.pythonhosted.org/packages/63/4a/26ecbf2abac34993b7dba06379c6b8a03f078323856a917ed47370610a67/checkov-3.3.29-py3-none-any.whl
 ARG CHECKOV_WHEEL_SHA256=9a8b3918788faf8e18b181d826d284744b22b9d99c53cf1b67a2e84f0596796f
@@ -126,21 +133,14 @@ RUN --mount=type=cache,target=/root/go/pkg/mod --mount=type=cache,target=/root/.
 
 # Fetch each pinned asset, check its SHA-256 (a mismatch fails the build).
 FROM ${FETCH_IMAGE} AS engines
-ARG SCUBAGOGGLES_VERSION SCUBAGOGGLES_WHEEL_URL SCUBAGOGGLES_WHEEL_SHA256
 ARG REGOLIBRARY_VERSION REGOLIBRARY_NSA_SHA256 REGOLIBRARY_MITRE_SHA256 REGOLIBRARY_ATTACK_TRACKS_SHA256
 ARG REGOLIBRARY_CONFIG_INPUTS_SHA256 REGOLIBRARY_EXCEPTIONS_SHA256
-ARG CHECKOV_VERSION CHECKOV_WHEEL_URL CHECKOV_WHEEL_SHA256
 SHELL ["/bin/bash", "-o", "pipefail", "-euc"]
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /dl
-RUN mkdir -p /out/wheels
 ENV CURL="curl -fsSL --proto =https --tlsv1.2 --retry 3"
-# ScubaGoggles wheel (pure Python, same file for both architectures)
-RUN f="scubagoggles-${SCUBAGOGGLES_VERSION}-py3-none-any.whl" \
-    && ${CURL} -o "/out/wheels/$f" "${SCUBAGOGGLES_WHEEL_URL}" \
-    && echo "${SCUBAGOGGLES_WHEEL_SHA256}  /out/wheels/$f" | sha256sum -c -
 # regolibrary: the NSA and MITRE frameworks, attack tracks, default control inputs and exceptions (same for both architectures)
 RUN mkdir -p /out/kubescape \
     && for a in "nsa:${REGOLIBRARY_NSA_SHA256}" "mitre:${REGOLIBRARY_MITRE_SHA256}" "attack_tracks:${REGOLIBRARY_ATTACK_TRACKS_SHA256}" \
@@ -148,10 +148,6 @@ RUN mkdir -p /out/kubescape \
          n="${a%%:*}"; ${CURL} -o "/out/kubescape/$n" "https://github.com/kubescape/regolibrary/releases/download/v${REGOLIBRARY_VERSION}/$n"; \
          echo "${a#*:}  /out/kubescape/$n" | sha256sum -c -; \
        done
-# Checkov wheel (pure Python; its dependencies come from PyPI at install time, unpinned, as Prowler's do)
-RUN f="checkov-${CHECKOV_VERSION}-py3-none-any.whl" \
-    && ${CURL} -o "/out/wheels/$f" "${CHECKOV_WHEEL_URL}" \
-    && echo "${CHECKOV_WHEEL_SHA256}  /out/wheels/$f" | sha256sum -c -
 
 # Cinc Auditor and the STIG profiles. Each profile is archived here with its one dependency (MITRE's
 # inspec-profile-resources, fetched by git at the commit its inspec.yml pins), so a scan never fetches anything.
@@ -184,42 +180,51 @@ RUN for p in "rhel9:redhat-enterprise-linux-9-stig-baseline:${STIG_RHEL9_TAG}:${
        done \
     && cp /opt/cinc-auditor/LICENSE /out/licenses/cinc-auditor.LICENSE
 
+# The three Python environments, built on the target architecture from the hash-pinned locks in python-locks/
+# (lock_python.py writes them; python-fixes.txt's floors are already resolved in). pip installs with --require-hashes and
+# --no-deps, so a file whose digest is not in the lock, or a dependency the lock does not name, stops the build. A dozen
+# of Prowler's dependencies ship only a source archive, and zstd has no linux/arm64 wheel for Python 3.13: they build
+# here with --no-build-isolation against build.txt's hash-pinned setuptools, and gcc never reaches the final image.
+FROM ${PYTHON_IMAGE} AS python
+ARG PROWLER_VERSION SCUBAGOGGLES_VERSION SCUBAGOGGLES_WHEEL_SHA256 CHECKOV_VERSION CHECKOV_WHEEL_SHA256
+SHELL ["/bin/bash", "-o", "pipefail", "-euc"]
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY collector/runner/python-locks/ /locks/
+# The locks must name the versions and wheel digests pinned above (update_engines.py moves both together).
+RUN grep -q "^prowler==${PROWLER_VERSION} " /locks/prowler.txt \
+    && grep -q "^scubagoggles==${SCUBAGOGGLES_VERSION} " /locks/scubagoggles.txt \
+    && grep -q -- "--hash=sha256:${SCUBAGOGGLES_WHEEL_SHA256}" /locks/scubagoggles.txt \
+    && grep -q "^checkov==${CHECKOV_VERSION} " /locks/checkov.txt \
+    && grep -q -- "--hash=sha256:${CHECKOV_WHEEL_SHA256}" /locks/checkov.txt
+# Each engine in its own virtual environment, so ScubaGoggles' Google client libraries and Checkov's pins never move
+# Prowler's. pip check must pass in each; then pip leaves it (nothing runs pip at scan time, and pip vendors its own
+# older urllib3, msgpack and setuptools: pip 26.2.2's vendor.txt, Trivy 2026-10-26).
+RUN for env in prowler scubagoggles checkov; do \
+      python -m venv "/opt/$env" && pip="/opt/$env/bin/python -m pip" \
+      && $pip install --no-cache-dir --require-hashes --no-deps -r /locks/build.txt \
+      && $pip install --no-cache-dir --require-hashes --no-deps --no-build-isolation -r "/locks/$env.txt" \
+      && { grep -q '^setuptools==' "/locks/$env.txt" || $pip uninstall --yes --quiet setuptools; } \
+      && $pip check && $pip uninstall --yes --quiet pip || exit 1; \
+    done
+
 FROM ${PYTHON_IMAGE}
-# Debian security fixes published after the base image was built: Trivy found OpenSSL 3.0.22-1~deb12u1 in it on
-# 2026-10-26, with deb12u2 already out. An upgrade within bookworm only; nothing new is installed.
-# hadolint ignore=DL3005
-RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
-ARG PROWLER_VERSION
-ARG SCUBAGOGGLES_VERSION
-# Prowler, at the version the sos-app catalogues were built from (apps/sos-app/scripts/build_prowler_catalog.py).
-RUN pip install --no-cache-dir "prowler==${PROWLER_VERSION}" && prowler --version
-# ScubaGoggles in its own virtual environment, so its Google client libraries never move Prowler's.
-RUN --mount=type=bind,from=engines,source=/out/wheels,target=/wheels \
-    python -m venv /opt/scubagoggles \
-    && /opt/scubagoggles/bin/pip install --no-cache-dir "/wheels/scubagoggles-${SCUBAGOGGLES_VERSION}-py3-none-any.whl" \
-    && ln -s /opt/scubagoggles/bin/scubagoggles /usr/local/bin/scubagoggles
-# Checkov in its own virtual environment too, for the same reason.
-ARG CHECKOV_VERSION
-RUN --mount=type=bind,from=engines,source=/out/wheels,target=/wheels \
-    python -m venv /opt/checkov \
-    && /opt/checkov/bin/pip install --no-cache-dir "/wheels/checkov-${CHECKOV_VERSION}-py3-none-any.whl" \
-    && ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov
+COPY --from=python /opt/prowler/ /opt/prowler/
+COPY --from=python /opt/scubagoggles/ /opt/scubagoggles/
+COPY --from=python /opt/checkov/ /opt/checkov/
+RUN ln -s /opt/prowler/bin/prowler /usr/local/bin/prowler \
+    && ln -s /opt/scubagoggles/bin/scubagoggles /usr/local/bin/scubagoggles \
+    && ln -s /opt/checkov/bin/checkov /usr/local/bin/checkov \
+    && prowler --version
 # Cinc Auditor (into /opt/cinc-auditor) and the archived STIG profiles.
 RUN --mount=type=bind,from=stig,source=/out,target=/stig dpkg -i /stig/cinc-auditor.deb
 COPY --from=stig /out/stig/ /opt/sagentix/stig/
 COPY --from=stig /out/licenses/ /usr/share/doc/sagentix-engines/
 COPY --from=gobuild /out/bin/ /usr/local/bin/
 COPY --from=gobuild /out/licenses/ /usr/share/doc/sagentix-engines/
-# Python package floors (python-fixes.txt), raised in each environment that has the package. A raise that breaks an
-# engine's own pin is rolled back and logged as held; pip check must pass in every environment.
-COPY collector/runner/python-fixes.txt collector/runner/apply_python_fixes.py /tmp/pyfix/
-RUN for py in /usr/local/bin/python /opt/scubagoggles/bin/python /opt/checkov/bin/python; do \
-      "$py" /tmp/pyfix/apply_python_fixes.py /tmp/pyfix/python-fixes.txt || exit 1; done \
-    && rm -rf /tmp/pyfix /root/.cache/pip
-# pip leaves the image once everything is installed: nothing runs it at scan time, and it carries its own vendored
-# copies of urllib3, msgpack and setuptools, older than the environments' (pip 26.2.2's vendor.txt; Trivy, 2026-10-26).
-RUN for py in /usr/local/bin/python /opt/scubagoggles/bin/python /opt/checkov/bin/python; do \
-      "$py" -m pip uninstall --yes --quiet pip || exit 1; done \
+# The base image's own pip goes too (the engines' environments left theirs in the python stage).
+RUN python -m pip uninstall --yes --quiet pip \
     && rm -rf /usr/local/lib/python3.13/ensurepip/_bundled /usr/local/bin/pip /usr/local/bin/pip3*
 # Kubescape reads its framework files from here; controls-inputs.json is the release's postureControlInputs.
 RUN --mount=type=bind,from=engines,source=/out/kubescape,target=/rego \
@@ -238,7 +243,12 @@ COPY --from=node /opt/sagentix/catalogue apps/sos-app/src/data/checks
 COPY apps/sos-app/src/data/fedramp_rules.json apps/sos-app/src/data/fedramp_rules.json
 COPY collector/THIRD_PARTY_NOTICES.md collector/THIRD_PARTY_NOTICES.md
 
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin sagentix
+# The runtime user, uid 10001, owns nothing it runs: /opt (the collector in /opt/sagentix, the engines' environments)
+# and /usr/local stay root's, and the last RUN below fails the build if uid 10001 can write any file or directory there.
+# It writes to /out, its one output directory (a `docker run -v <dir>:/out` mount takes its place), to its home
+# (~/.cache holds Trivy's vulnerability database) and to /tmp, where the collector and the engines put scratch files.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin sagentix \
+    && install -d -o 10001 -g 10001 -m 0700 /out
 USER 10001:10001
 # Trivy skips its version notice and sends no usage data to Aqua (on by default since 0.74.0). ScubaGoggles' defaults file points at the bundled OPA, so neither
 # `scubagoggles setup` nor `getopa` has to download it. Kubescape skips its version check, which posts the scan
@@ -258,7 +268,9 @@ RUN trivy --version && gitleaks version && scorecard version \
     && opa version \
     && scubagoggles version && kubescape version && checkov --version && cinc-auditor version \
     && for a in /opt/sagentix/stig/*.tar.gz; do tar -tzf "$a" inspec.lock >/dev/null; done \
-    && /opt/scubagoggles/bin/python -c "from scubagoggles.config import UserConfig; from scubagoggles.run_rego import find_opa; print('scubagoggles uses', find_opa(UserConfig().opa_dir))"
+    && /opt/scubagoggles/bin/python -c "from scubagoggles.config import UserConfig; from scubagoggles.run_rego import find_opa; print('scubagoggles uses', find_opa(UserConfig().opa_dir))" \
+    && w="$(find /opt /usr/local -writable -print -quit)" && if [ -n "$w" ]; then echo "uid 10001 can write $w" >&2; exit 1; fi \
+    && touch /out/.probe && rm /out/.probe
 WORKDIR /opt/sagentix/collector
 # An absolute path: `docker run -w /work` (the Docker google-login line sos-app generates) moves the working directory.
 ENTRYPOINT ["node", "/opt/sagentix/collector/src/cli.ts"]

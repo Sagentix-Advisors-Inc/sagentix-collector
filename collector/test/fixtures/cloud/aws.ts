@@ -97,5 +97,6 @@ export function fakeAws(over: Record<string, Route> = {}, calls: AwsRequest[] = 
       return typeof r === "function" ? r(req) : r;
     },
     async sleep(ms) { sleeps.push(ms); },
+    random: () => 0.999999,   // the top of the jitter band: each backoff step whole, as before W4-05
   };
 }

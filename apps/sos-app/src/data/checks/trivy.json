@@ -22,6 +22,12 @@
    "title": "The repository's dependencies have no vulnerability at the failing severities (default critical)",
    "scope": "Lock files and manifests in the scanned filesystem or repository; dependencies resolved only at build time may be missing.",
    "evidenceType": "Report"
+  },
+  {
+   "id": "trivy.db_current",
+   "title": "The vulnerability database was at most 5 days old when the scan ran",
+   "scope": "VulnerabilityDB.UpdatedAt from a client/server report or from `trivy version --format json` (--trivy-version-report) against the report's CreatedAt; --trivy-db-max-age-days, default 5.",
+   "evidenceType": "Report"
   }
  ]
 }

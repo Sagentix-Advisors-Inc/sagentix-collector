@@ -52,7 +52,7 @@
 
 import { execFile } from "node:child_process";
 import type { Result, Source, SourceContext } from "../types.ts";
-import { Emitter, getAll, isObj, realSleep, str, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead, DAY_MS } from "./readonly_http.ts";
+import { odataNext, odataValues, Emitter, getAll, isObj, realSleep, str, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead, DAY_MS } from "./readonly_http.ts";
 import { deviceResource, label, posInt } from "./device_common.ts";
 import { CMD, encode, type Run, type WinExec } from "./windows.ts";
 
@@ -120,8 +120,8 @@ export function configmgrFromEnv(env: NodeJS.ProcessEnv, exec: WinExec = bigExec
   };
 }
 
-const values = (b: unknown) => (isObj(b) && Array.isArray(b.value) ? b.value : undefined);
-const nextLink = (r: HttpResponse) => (isObj(r.body) ? str(r.body["@odata.nextLink"]) : undefined);
+const values = odataValues;
+const nextLink = odataNext;
 const list = (api: RestApi, path: string, maxPages = 500) => getAll(api, path, values, nextLink, maxPages);
 
 /** A date as the administration service may write it: ISO 8601, or a WMI DMTF datetime (yyyymmddHHMMSS.mmmmmm+UUU). */

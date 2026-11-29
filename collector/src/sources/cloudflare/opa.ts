@@ -1,14 +1,20 @@
-// OPA/Rego policies (iac/policy/cloudflare) evaluated over `tofu show -json`, as a sub-source of
-// Cloudflare. The policies are not in the public package or image; without them every OPA check is skipped. Results carry the same check ids as the API checks that test the same setting, with
+// OPA/Rego policies evaluated over `tofu show -json`, as a sub-source of Cloudflare. The policies are not in the
+// public mirror, package or image: Sagentix hands them to the customers who use them, who pass `--policy <dir>` or keep
+// them in ./opa-policies under the directory the collector runs from (W4-03, 2026-11-26). Without them every OPA check
+// is skipped. Results carry the same check ids as the API checks that test the same setting, with
 // resource "tofu <resource address>". `opa` runs as a subprocess; when it is not on PATH or the state
 // file is missing, every OPA check is skipped, never passed.
 
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
 import type { Result } from "../../types.ts";
+import { childEnv } from "../../child_env.ts";
 
-export const DEFAULT_POLICY_DIR = fileURLToPath(new URL("../../../../iac/policy/cloudflare", import.meta.url));
+/** Where the policies are looked for when --policy is not given, relative to the working directory. */
+export const DEFAULT_POLICY_DIR = "opa-policies";
+/** The skip reason when neither --policy nor ./opa-policies gives the policies. */
+export const NO_POLICY = `no OPA policies: pass --policy <dir> with the Rego policies Sagentix gave you, or put them in ./${DEFAULT_POLICY_DIR}`;
 export const OPA_QUERY = "data.sagentix.cloudflare.checks";
 
 /** Rule name in the Rego policies → the Terraform resource that holds the setting. */
@@ -28,9 +34,12 @@ export interface OpaRun { code: number; stdout: string; stderr: string }
 /** Runs `opa` with the given arguments. Rejects with an error whose code is ENOENT when opa is missing. */
 export type OpaRunner = (args: string[]) => Promise<OpaRun>;
 
+/** `opa eval` reads two local files and needs no credential: it gets PATH, HOME, the temporary folder and the proxies
+ *  only (src/child_env.ts), never the Cloudflare token or the collector's key (W4-04). */
 export function spawnOpa(env: NodeJS.ProcessEnv = process.env, bin = "opa"): OpaRunner {
+  const childEnvironment = childEnv(env);
   return (args) => new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const p = spawn(bin, args, { env: childEnvironment, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "";
     p.stdout.on("data", (b) => (stdout += b));
     p.stderr.on("data", (b) => (stderr += b));
@@ -69,11 +78,16 @@ export function addressFor(resources: StateResource[], rule: string, zone: strin
 
 interface Check { rule: string; zone_id: string; pass: boolean; msg: string }
 
-export async function opaChecks(runner: OpaRunner, policyDir: string, statePath: string | undefined): Promise<Result[]> {
+/** policyDir is the --policy value; undefined looks in ./opa-policies under cwd and skips with instructions when absent. */
+export async function opaChecks(runner: OpaRunner, policyDir: string | undefined, statePath: string | undefined, cwd = process.cwd()): Promise<Result[]> {
   if (!statePath) return [];
   if (!existsSync(statePath)) return skipped(`state file ${statePath} not found`);
-  // The public package carries no policies (Sagentix, 2026-10-17); Sagentix hands them to customers who use them.
-  if (!existsSync(policyDir)) return skipped(`no OPA policies at ${policyDir}; pass --policy <dir>`);
+  // The public package carries no policies (Sagentix, 2026-10-17); no default may point into a private tree (W4-03).
+  if (policyDir === undefined) {
+    const local = resolve(cwd, DEFAULT_POLICY_DIR);
+    if (!existsSync(local)) return skipped(NO_POLICY);
+    policyDir = local;
+  } else if (!existsSync(policyDir)) return skipped(`no OPA policies at ${policyDir}; pass --policy <dir> with the Rego policies Sagentix gave you`);
   let resources: StateResource[];
   try { resources = stateResources(JSON.parse(readFileSync(statePath, "utf8"))); } catch { return skipped(`state file ${statePath} is not JSON (tofu show -json)`); }
   let run: OpaRun;

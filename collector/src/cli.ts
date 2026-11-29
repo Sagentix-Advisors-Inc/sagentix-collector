@@ -189,10 +189,12 @@ async function vaultEnv(o: { configPath?: string; keyId?: string; dir: string; r
   Promise<{ env: NodeJS.ProcessEnv; cleanup: () => void; secrets: string[] }> {
   const { configPath, keyId, dir, runner, deps } = o;
   if (!configPath || !keyId) return { env: deps.env, cleanup: () => {}, secrets: [] };
+  // The vault's file entries are written to a private folder; whatever fails after that, the folder goes (W4-04).
+  let r: ReturnType<typeof runEnv> | undefined;
   try {
     const creds = credentialsIn(resolve(configPath));
     const holder = deps.vaultKey?.(dir, keyId) ?? keyHolderFor(dir, keyId, { env: deps.env, platform: process.platform, runner });
-    const r = runEnv(dir, holder, deps.env, (name) => settingsOf(creds, name));
+    r = runEnv(dir, holder, deps.env, (name) => settingsOf(creds, name));
     // Connectors read from the client's own vault (src/refs.ts) take all their names from there, after the local vault.
     const refs = existsSync(join(dir, VAULT_FILE)) ? new Vault(dir, holder).refs() : {};
     const f = Object.keys(refs).length ? await applyRefs(dir, refs, creds, r.env, deps.channel ?? deps.fetch) : null;
@@ -200,9 +202,13 @@ async function vaultEnv(o: { configPath?: string; keyId?: string; dir: string; r
     if (used) deps.err(`vault: ${used} value(s) from ${VAULT_FILE}${f ? " and your own vault" : ""}`);
     for (const w of warnings) deps.err(`warning: vault: ${w}`);
     if (warnings.length) o.note(warnings);
-    return { env: f?.env ?? r.env, cleanup: () => { r.cleanup(); f?.cleanup(); }, secrets: [...r.secrets, ...(f?.secrets ?? [])] };
+    const opened = r;
+    return { env: f?.env ?? opened.env, cleanup: () => { try { opened.cleanup(); } finally { f?.cleanup(); } }, secrets: [...opened.secrets, ...(f?.secrets ?? [])] };
   } catch (e) {
-    const w = `the vault could not be opened: ${String((e as Error)?.message ?? e)}`;
+    const leftover = r;
+    r = undefined;
+    try { leftover?.cleanup(); } catch { /* the warning below still goes out */ }
+    const w = scrubText(`the vault could not be opened: ${String((e as Error)?.message ?? e)}`, leftover?.secrets ?? []);
     deps.err(w);
     o.note([w]);
     return { env: deps.env, cleanup: () => {}, secrets: [] };
@@ -319,8 +325,9 @@ export async function doctorCommand(argv: string[], deps: Deps): Promise<number>
   const now = deps.now();
   // One wrapper around fetch, with the run's timeout, so a probe that hangs ends like a run's call would.
   const rec = new RunRecorder(deps.now, undefined, { timeoutMs: tuning.timeoutMs });
-  const release = rec.hold();
+  let release = () => {};
   try {
+    release = rec.hold();
     const outcomes = await pool(names, tuning.concurrency, (name) => rec.source(name, async () => {
       const probe = PROBES[name];
       if (!probe) return [{ what: "self-test", verdict: "skip" as const, detail: "this source has no self-test; try `collector run --dry-run --source " + name + "`" }];
@@ -332,19 +339,20 @@ export async function doctorCommand(argv: string[], deps: Deps): Promise<number>
         fix: "report this to Sagentix with the line above", code: classify(v.error, { source: names[i] }).code }] });
     }
   } finally { release(); cleanup(); }
-  let failed = 0, passed = 0, skipped = 0;
+  let failed = 0, passed = 0, skipped = 0, warned = 0;
   out(`collector doctor: ${names.length} source(s); read-only checks, nothing collected or sent`);
   for (const r of results) {
     out(r.source);
     const w = Math.min(44, Math.max(...r.checks.map((c) => c.what.length), 8));
     for (const c of r.checks) {
-      if (c.verdict === "pass") passed++; else if (c.verdict === "fail") failed++; else skipped++;
+      if (c.verdict === "pass") passed++; else if (c.verdict === "fail") failed++; else if (c.verdict === "warn") warned++; else skipped++;
       out(`  ${c.verdict.toUpperCase().padEnd(4)}  ${c.what.padEnd(w)}  ${c.detail}`);
       if (c.fix && c.verdict !== "pass") out(`        fix: ${c.fix}`);
+      if (c.remedy && c.verdict === "fail") out(`        run: ${c.remedy}`);
       if (c.code && c.verdict === "fail") out(`        code: ${c.code} (${OWNER[c.code] === "customer" ? "yours to fix" : OWNER[c.code] === "sagentix" ? "Sagentix fixes it" : "transient"})`);
     }
   }
-  out(`doctor: ${passed} passed, ${failed} failed, ${skipped} skipped${failed ? "; fix the lines marked FAIL, then run the doctor again" : "; ready for `collector run`"}`);
+  out(`doctor: ${passed} passed, ${failed} failed, ${skipped} skipped${warned ? `, ${warned} warning(s) (narrower credentials would do)` : ""}${failed ? "; fix the lines marked FAIL, then run the doctor again" : "; ready for `collector run`"}`);
   for (const l of lines) deps.out(scrubText(l, scrub));
   return failed ? EXIT.error : EXIT.ok;
 }
@@ -425,13 +433,14 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
   }
   else deps.err("check-in skipped: a dry run without a key cannot sign one.");
   const { env, cleanup, secrets: vaultSecrets } = await vaultEnv({ configPath, keyId, dir, runner, deps, note: (w) => rec.note("vault", w) });
-  lineSecrets = [...new Set([...envSecrets(env), ...vaultSecrets.filter((v) => v.length >= 6)])].sort((a, b) => b.length - a.length);
   let code: number;
   let judged: Result[] = [];
+  // cleanup() runs in finally, so the vault's temporary files go whether the sources finish, throw or the run is cut short.
   try {
+    lineSecrets = [...new Set([...envSecrets(env), ...vaultSecrets.filter((v) => v.length >= 6)])].sort((a, b) => b.length - a.length);
     code = await collect();
   } catch (e) {
-    deps.err(`collector error: ${String((e as Error)?.message ?? e)}`);
+    deps.err(scrubText(`collector error: ${String((e as Error)?.message ?? e)}`, lineSecrets));
     code = EXIT.error;
   } finally { cleanup(); }
   // Each source's health (src/health.ts): its status and diagnostics go into the report, and beside it for the check-ins.
@@ -476,9 +485,11 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
       const { value, error, report } = outcomes[i];
       let got: Result[];
       if (error !== undefined || !Array.isArray(value)) {
-        const message = error !== undefined ? String((error as Error)?.message ?? error) : "the source returned no list of results";
+        // Scrubbed before it is printed or sent as a skipped result's detail: a provider error can echo a token.
+        const message = scrubText(error !== undefined ? String((error as Error)?.message ?? error) : "the source returned no list of results", lineSecrets);
         if (!report.error) report.error = { message, stack: "" };
         deps.err(`error in source ${s.name}: ${message}; its ${s.emits.length} checks are sent as skipped and the run goes on. To see why: ${doctorHint(s.name)}.`);
+        // --debug prints the stack scrubbed of every vault and environment secret, raw, base64 or URL-encoded (W4-04).
         if (debug && report.error.stack) rawErr(scrubText(report.error.stack, lineSecrets));
         failed.push(s.name);
         got = s.emits.map((check) => ({ check, resource: `the ${s.name} source`, result: "skipped" as const, detail: `collector error in ${s.name}: ${message}` }));
@@ -509,7 +520,11 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
       const body = new TextEncoder().encode(JSON.stringify(v1.payload));
       pushes.push({ body, bodyText: new TextDecoder().decode(body), summary: { ksis: v1.payload.results.map((r) => `${r.ksiId} ${r.status}`), omitted: v1.omitted } });
     } else {
-      const sources = chosen.map((s) => ({ source: s.name, scope: s.describe(values) }));
+      // Each engine report a source read goes in with its SHA-256 (W4-05), inside the bytes signed.
+      const sources = chosen.map((s, i) => {
+        const reports = outcomes[i].report.reports ?? [];
+        return { source: s.name, scope: s.describe(values), ...(reports.length ? { reports } : {}) };
+      });
       const parts = results.length ? splitResults(results) : [[]];
       if (parts.length > 1) deps.err(`${results.length} results go out as ${parts.length} signed pushes (sos-app takes at most ${MAX_RESULTS} results or 4 MB per push).`);
       for (const part of parts) {
@@ -619,7 +634,7 @@ export async function main(argv: string[], deps: Deps = defaultDeps()): Promise<
     if (cmd === "doctor" || cmd === "selftest") return await doctorCommand(rest, deps);
     if (cmd === "rotate-key") return await rotateKey(rest, deps);
   } catch (e) {
-    deps.err(String((e as Error).message ?? e));
+    deps.err(scrubText(String((e as Error).message ?? e), envSecrets(deps.env)));
     return EXIT.error;
   }
   deps.err(usage(deps.sources));

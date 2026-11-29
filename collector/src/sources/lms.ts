@@ -10,7 +10,7 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import type { OptionValue, Result, Source, SourceContext } from "../types.ts";
-import { Results, allSkipped, list } from "./shared-cloud.ts";
+import { optStr, Results, allSkipped, list } from "./shared-cloud.ts";
 
 export const LMS_CHECKS = ["security_awareness_current", "role_based_training_current", "training_records_complete"] as const;
 export type LmsCheck = (typeof LMS_CHECKS)[number];
@@ -63,7 +63,6 @@ export function readTable(path: string, want: string[]): Table {
 }
 
 const ids = (xs: string[]) => (xs.length ? ` (person ids ${xs.slice(0, MAX_IDS).join(", ")}${xs.length > MAX_IDS ? `, and ${xs.length - MAX_IDS} more` : ""})` : "");
-const optStr = (v: OptionValue) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
 export const lms: Source = {
   name: "lms",

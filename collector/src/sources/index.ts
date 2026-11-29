@@ -6,6 +6,7 @@ import { okta } from "./okta.ts";
 import { jumpcloud } from "./jumpcloud.ts";
 import { googleWorkspace } from "./google_workspace.ts";
 import { github } from "./github.ts";
+import { gitlab } from "./gitlab.ts";
 import { aws } from "./aws.ts";
 import { azure } from "./azure.ts";
 import { gcp } from "./gcp.ts";
@@ -13,6 +14,7 @@ import { jira } from "./jira.ts";
 import { lms } from "./lms.ts";
 import { bamboohr } from "./bamboohr.ts";
 import { rippling } from "./rippling.ts";
+import { gusto } from "./gusto.ts";
 import { prowler } from "./prowler.ts";
 import { ENGINE_SOURCES } from "./engines.ts";
 import { DEVICE_SOURCES } from "./device_sources.ts";
@@ -23,9 +25,9 @@ import { resend } from "./resend.ts";
 
 export const SOURCES: readonly Source[] = [
   cloudflare,
-  entra, okta, jumpcloud, googleWorkspace, github,
+  entra, okta, jumpcloud, googleWorkspace, github, gitlab,
   aws, azure, gcp, vercel, jira, lms,
-  bamboohr, rippling,
+  bamboohr, rippling, gusto,
   prowler,
   ...ENGINE_SOURCES,
   ...DEVICE_SOURCES,

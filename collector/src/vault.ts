@@ -307,7 +307,8 @@ export function runEnv(dir: string, holder: KeyHolder, base: NodeJS.ProcessEnv, 
   const all = v.all();
   for (const e of all) if (e.kind === "setting" && !env[e.name]) { env[e.name] = e.value; used.push(e.name); }
   let tmp: string | undefined;
-  for (const e of all) {
+  // A failure part-way (a file entry that cannot be written) removes the files already written before it is thrown.
+  try { for (const e of all) {
     if (e.kind === "setting" || env[e.name]) continue;
     // A secret is used only while its connector's settings are the ones it was set with: all of them, so a setting
     // added since (an optional URL) counts as a change too.
@@ -328,6 +329,6 @@ export function runEnv(dir: string, holder: KeyHolder, base: NodeJS.ProcessEnv, 
     } else env[e.name] = e.value;
     used.push(e.name);
     secrets.push(e.value, ...e.value.split(/\r?\n/).filter((l) => l.length >= 16));
-  }
+  } } catch (err) { if (tmp) rmSync(tmp, { recursive: true, force: true }); throw err; }
   return { env, used, secrets, warnings, cleanup: () => { if (tmp) rmSync(tmp, { recursive: true, force: true }); } };
 }

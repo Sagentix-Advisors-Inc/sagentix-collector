@@ -10,62 +10,58 @@ vulnerabilities:
     paths:
       - "usr/local/bin/kubescape"
     statement: >-
-      Moby's plugin-installation privilege check, fixed in Docker 29.3.1. Kubescape 4.0.15 imports
+      Moby's plugin-installation privilege check, fixed in Docker 29.3.1. Kubescape 4.0.16 imports
       github.com/docker/docker v28.5.2+incompatible as a client library and installs no plugins; the fix exists only
       under Docker's new module paths (no github.com/docker/docker v29.3.1 module), so no floor can reach it. Lift when
       a Kubescape release moves off github.com/docker/docker.
-    expired_at: 2026-11-25
-  # Held by an exact pin in an engine's own requirements: collector/runner/apply_python_fixes.py raised each one, pip check
-  # failed, and it went back (build log of 2026-10-26). Lift when the engine releases with a newer pin.
-  - id: CVE-2026-71554
-    paths: ["usr/local/lib/python3.13/site-packages/h2-4.3.0.dist-info/METADATA"]
-    statement: >-
-      h2 request smuggling through duplicate Host headers, fixed in 4.4.1. Prowler 5.45.0 pins h2==4.3.0; in the runner
-      h2 is an HTTP/2 client library for the cloud APIs Prowler reads, and the image serves no HTTP.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
+  # Held by an exact pin in an engine's own requirements: lock_python.py could not resolve the floor, so the lock's
+  # `# held:` line names it (first seen by apply_python_fixes.py on 2026-10-26). Renewed 2026-11-26 after the image scan
+  # of W4-01, with each pin read again on PyPI and the path moved to the engine's own environment under /opt.
+  # Lift when the engine releases with a newer pin.
   - id: CVE-2026-96748
-    paths: ["usr/local/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
+    paths: ["opt/prowler/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
     statement: >-
-      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.45.0 pins. The
+      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.47.0 pins. The
       runner connects to no MongoDB server: Prowler's Huawei Cloud provider is not one the collector runs.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
   - id: CVE-2026-96749
-    paths: ["usr/local/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
+    paths: ["opt/prowler/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
     statement: >-
-      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.45.0 pins. The
+      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.47.0 pins. The
       runner connects to no MongoDB server: Prowler's Huawei Cloud provider is not one the collector runs.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
   - id: CVE-2026-88029
-    paths: ["usr/local/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
+    paths: ["opt/prowler/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
     statement: >-
-      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.45.0 pins. The
+      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.47.0 pins. The
       runner connects to no MongoDB server: Prowler's Huawei Cloud provider is not one the collector runs.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
   - id: CVE-2026-106435
-    paths: ["usr/local/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
+    paths: ["opt/prowler/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
     statement: >-
-      pymongo 4.15.1 (fixed in 4.18.3), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.45.0 pins; a denial of
+      pymongo 4.15.1 (fixed in 4.18.3), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.47.0 pins; a denial of
       service by an out-of-bounds read (image scan of 2026-10-28). The runner connects to no MongoDB server: Prowler's
       Huawei Cloud provider is not one the collector runs.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
   - id: CVE-2026-96747
-    paths: ["usr/local/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
+    paths: ["opt/prowler/lib/python3.13/site-packages/pymongo-4.15.1.dist-info/METADATA"]
     statement: >-
-      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.45.0 pins. The
+      pymongo 4.15.1 (fixed in 4.18.1 or 4.18.2), pinned by huaweicloudsdkcore 3.1.204, which Prowler 5.47.0 pins. The
       runner connects to no MongoDB server: Prowler's Huawei Cloud provider is not one the collector runs.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
   - id: CVE-2026-55244
     paths: ["opt/checkov/lib/python3.13/site-packages/asteval-1.0.6.dist-info/METADATA"]
     statement: >-
-      asteval sandbox escape, fixed in 1.0.9. Checkov pins asteval==1.0.6 through 3.3.30 (PyPI, 2026-10-26). Checkov
+      asteval sandbox escape, fixed in 1.0.9. Checkov pins asteval==1.0.6 through 3.4.11 (PyPI, 2026-11-26). Checkov
       evaluates expressions from the customer's own infrastructure code, in a run the customer starts on their files.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
   - id: GHSA-9w56-46f6-3qhx
     paths: ["opt/checkov/lib/python3.13/site-packages/asteval-1.0.6.dist-info/METADATA"]
     statement: >-
-      asteval sandbox escape, fixed in 1.0.9. Checkov pins asteval==1.0.6 through 3.3.30 (PyPI, 2026-10-26). Checkov
+      asteval sandbox escape, fixed in 1.0.9. Checkov pins asteval==1.0.6 through 3.4.11 (PyPI, 2026-11-26). Checkov
       evaluates expressions from the customer's own infrastructure code, in a run the customer starts on their files.
-    expired_at: 2026-11-25
+    expired_at: 2026-12-26
 secrets:
   - id: jwt-token
     paths:
@@ -73,3 +69,11 @@ secrets:
     statement: >-
       Four example tokens in the AWS SDK for Ruby's documentation comments (the CreateTokenWithIAM examples, lines that
       start with "#"), inside the gems Cinc Auditor ships. Not a credential; found by Trivy 0.75.0 on 2026-10-26.
+  - id: azure-sas-token
+    paths:
+      - "/opt/prowler/lib/python3.13/site-packages/oci/golden_gate/models/*azure_data_lake_storage_connection_details*"
+      - "/opt/prowler/lib/python3.13/site-packages/oci/golden_gate/models/__pycache__/*azure_data_lake_storage_connection_details*"
+    statement: >-
+      An example SAS token in a docstring ("e.g.: ?sv=2020-06-08&...") of the OCI SDK for Python 2.184.1, which Prowler
+      5.47.0 installs; the .py file and its compiled .pyc both match. Not a credential; found by Trivy 0.76.0 on
+      2026-11-26, once Prowler moved from /usr/local/lib/python3.13 to /opt/prowler.

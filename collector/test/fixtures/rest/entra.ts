@@ -9,6 +9,9 @@ export const REG2 = `${GRAPH_BASE}/reports/authenticationMethods/userRegistratio
 export const caMfa = { id: "ca1", displayName: "Require MFA", state: "enabled", conditions: { users: { includeUsers: ["All"], excludeUsers: ["bg1"] }, applications: { includeApplications: ["All"] } }, grantControls: { operator: "OR", builtInControls: ["mfa"] } };
 export const caLegacy = { id: "ca2", displayName: "Block legacy", state: "enabled", conditions: { users: { includeUsers: ["All"] }, applications: { includeApplications: ["All"] }, clientAppTypes: ["exchangeActiveSync", "other"] }, grantControls: { builtInControls: ["block"] } };
 export const caRisk = { id: "ca3", displayName: "Risky sign-in", state: "enabled", conditions: { users: { includeUsers: ["All"] }, applications: { includeApplications: ["All"] }, signInRiskLevels: ["high", "medium"] }, grantControls: { builtInControls: ["mfa"] } };
+export const caDevice = { id: "ca4", displayName: "Compliant device", state: "enabled", conditions: { users: { includeUsers: ["All"], excludeUsers: ["bg1"] }, applications: { includeApplications: ["All"] } }, grantControls: { operator: "OR", builtInControls: ["compliantDevice", "domainJoinedDevice"] } };
+export const idlePolicy = (t: string) => ({ id: "ab1", displayName: "Idle", isOrganizationDefault: true,
+  definition: [JSON.stringify({ ActivityBasedTimeoutPolicy: { Version: 1, ApplicationPolicies: [{ ApplicationId: "default", WebSessionIdleTimeout: t }] } })] });
 export const MEMBERS = [
   { id: "u1", accountEnabled: true, userType: "Member", userPrincipalName: "admin@example.com" },
   { id: "u2", accountEnabled: true, userType: "Member", userPrincipalName: "user@example.com" },
@@ -24,7 +27,8 @@ export function strong(): Routes {
       { id: "u1", userPrincipalName: "admin@example.com", userType: "member", isAdmin: true, isMfaRegistered: true, isMfaCapable: true, methodsRegistered: ["passKeyDeviceBound", "microsoftAuthenticatorPush"] },
     ], REG2),
     [REG2.slice(GRAPH_BASE.length)]: page([{ id: "u2", userType: "member", isAdmin: false, isMfaRegistered: true, isMfaCapable: true, methodsRegistered: ["microsoftAuthenticatorPush"] }]),
-    "/identity/conditionalAccess/policies": page([caMfa, caLegacy, caRisk]),
+    "/identity/conditionalAccess/policies": page([caMfa, caLegacy, caRisk, caDevice]),
+    "/policies/activityBasedTimeoutPolicies": page([idlePolicy("00:30:00")]),
     "/policies/identitySecurityDefaultsEnforcementPolicy": res(200, { id: "00000000-0000-0000-0000-000000000005", isEnabled: false }),
     "/roleManagement/directory/roleAssignments": page([{ id: "a1", principalId: "u1", roleDefinitionId: GLOBAL_ADMIN_ROLE }, { id: "a2", principalId: "bg1", roleDefinitionId: GLOBAL_ADMIN_ROLE }]),
     "/roleManagement/directory/roleAssignmentSchedules": page([sched("s1", "bg1", "Assigned", "noExpiration"), sched("s2", "u1", "Activated", "afterDateTime")]),
@@ -57,6 +61,8 @@ export const C: Contract = {
     stale_accounts: { "/users": (url) => (url.includes("signInActivity") ? page([{ id: "old", accountEnabled: true, createdDateTime: daysAgo(500), signInActivity: { lastSignInDateTime: daysAgo(200) } }]) : page([])) },
     audit_log_available: { "/auditLogs/directoryAudits": page([]) },
     risk_policies: { "/identity/conditionalAccess/policies": page([caMfa, caLegacy]) },
+    ca_compliant_device: { "/identity/conditionalAccess/policies": page([caMfa, caLegacy, caRisk, { ...caDevice, grantControls: { operator: "OR", builtInControls: ["mfa", "compliantDevice"] } }]) },
+    idle_session_timeout: { "/policies/activityBasedTimeoutPolicies": page([idlePolicy("1.00:00:00")]) },
     users_mfa_covered: { [REG2.slice(GRAPH_BASE.length)]: page([{ id: "u2", userType: "member", isMfaRegistered: true, isMfaCapable: false, methodsRegistered: ["email"] }]) },
   },
 };

@@ -10,7 +10,7 @@
 // Signed with a 'documents' key, never the collector key, so a collector key in CI never files documents. Files are only
 // read; sending the same bytes again files nothing (sos-app answers "duplicate"). Nothing is deleted or moved.
 import { createHash } from "node:crypto";
-import { constants as fsConstants, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, copyFileSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { signBody, signRequest } from "./keys.ts";
 
@@ -24,7 +24,30 @@ export const POLICY_TYPES: Record<string, string> = {
 const MAX_BYTES = 10 * 1024 * 1024;
 
 export interface PoliciesConfig { dir: string | string[]; keyId: string; organization: string; keyFile?: string }
-export interface PolicyOutcome { file: string; status: number; outcome: "filed" | "duplicate" | "evidence" | "unmatched" | "taken" | "refused" | "skipped"; detail: string }
+export interface PolicyOutcome { file: string; status: number; outcome: "filed" | "duplicate" | "evidence" | "unmatched" | "taken" | "refused" | "skipped"; detail: string;
+  /** The SHA-256 of the exact bytes sent (and signed, through the manifest), so the person can match sos-app's copy. */
+  sha256?: string }
+
+/**
+ * A policy file's bytes, read once through one descriptor (W4-05): the size is checked, the hash taken and the body sent
+ * from the same read, so a file replaced while the push runs cannot be hashed as one file and sent as another. A
+ * symbolic link is refused where the platform can tell (O_NOFOLLOW): the folder named in the config is what is pushed.
+ */
+export function readPolicyBytes(path: string): { bytes: Uint8Array<ArrayBuffer>; sha256: string } | { error: string } {
+  let fd: number;
+  try { fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)); } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code ?? "error";
+    return { error: code === "ELOOP" ? "a symbolic link, not pushed" : `not readable (${code})` };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { error: "not a file" };
+    if (st.size === 0 || st.size > MAX_BYTES) return { error: "empty or over 10 MB" };
+    const bytes = new Uint8Array(readFileSync(fd));
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) return { error: "empty or over 10 MB" };
+    return { bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+  } catch (e) { return { error: `not readable (${(e as NodeJS.ErrnoException).code ?? "error"})` }; } finally { closeSync(fd); }
+}
 
 /** One file per policy when the same name comes in several formats (POL-06.pdf, .docx, .md): the PDF first, the document
  *  of record a reader opens, then Word, then text (Sagentix's folder holds all three, 2026-11-05). */
@@ -62,11 +85,12 @@ export async function pushPolicies(o: { endpoint: string; organization: string; 
   const url = new URL(DOCUMENT_PATH, o.endpoint).toString();
   const results: PolicyOutcome[] = [];
   for (const f of policyFiles(o.dirs)) {
-    const bytes = readFileSync(f.path);
-    if (bytes.byteLength > MAX_BYTES || bytes.byteLength === 0) { results.push({ file: f.name, status: 0, outcome: "skipped", detail: "empty or over 10 MB" }); continue; }
+    const read = readPolicyBytes(f.path);
+    if ("error" in read) { results.push({ file: f.name, status: 0, outcome: "skipped", detail: read.error }); continue; }
+    const { bytes, sha256 } = read;
     const manifest = {
       format: "sagentix-document/1", issuedAt: o.now().toISOString(), organization: o.organization, target: { policy: "auto" },
-      filename: f.name.slice(0, 120), contentType: f.type, sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.byteLength, kind: "policy",
+      filename: f.name.slice(0, 120), contentType: f.type, sha256, size: bytes.byteLength, kind: "policy",
     };
     const mBytes = new TextEncoder().encode(JSON.stringify(manifest));
     let res: Response;
@@ -76,10 +100,18 @@ export async function pushPolicies(o: { endpoint: string; organization: string; 
       res = await o.fetch(url, { method: "POST", body: bytes, headers: { "content-type": f.type,
         ...signRequest(o.pem, o.keyId, "POST", DOCUMENT_PATH, mBytes, o.now().getTime()).headers,
         "x-sagentix-content-signature": signBody(o.pem, mBytes), "x-sagentix-document": b64url(mBytes) } });
-    } catch (e) { results.push({ file: f.name, status: 0, outcome: "refused", detail: String((e as Error)?.message ?? e) }); continue; }
+    } catch (e) { results.push({ file: f.name, status: 0, outcome: "refused", detail: String((e as Error)?.message ?? e), sha256 }); continue; }
     const text = await res.text();
     let j: Record<string, unknown> = {};
     try { j = JSON.parse(text); } catch { /* not JSON */ }
+    // sos-app names the SHA-256 it filed, and the manifest's: either one differing means what it holds is not these bytes.
+    const mSha = createHash("sha256").update(mBytes).digest("hex");
+    if (res.ok && ((typeof j.sha256 === "string" && j.sha256 !== sha256) || (typeof j.manifestSha256 === "string" && j.manifestSha256 !== mSha))) {
+      results.push({ file: f.name, status: res.status, outcome: "refused", sha256,
+        detail: `sos-app answered for other bytes (SHA-256 ${String(j.sha256 ?? j.manifestSha256).slice(0, 12)}…, sent ${sha256.slice(0, 12)}…); check the copy it holds` });
+      continue;
+    }
+    const at = results.length;
     const fam = typeof j.family === "string" ? j.family.toUpperCase() : "";
     if (res.status === 201 && j.family) results.push({ file: f.name, status: 201, outcome: "filed", detail: `${fam} version ${j.version}, a draft for approval` });
     else if (res.status === 201) results.push({ file: f.name, status: 201, outcome: "evidence", detail: `policy evidence on ${String(j.control ?? "?").toUpperCase()}` });
@@ -87,6 +119,7 @@ export async function pushPolicies(o: { endpoint: string; organization: string; 
     else if (j.code === "policy_unmatched") results.push({ file: f.name, status: res.status, outcome: "unmatched", detail: String(j.error ?? "") });
     else if (j.code === "policy_family_taken") results.push({ file: f.name, status: res.status, outcome: "taken", detail: String(j.error ?? "") });
     else results.push({ file: f.name, status: res.status, outcome: "refused", detail: String(j.error ?? text).slice(0, 300) });
+    results[at].sha256 = sha256;
   }
   return results;
 }

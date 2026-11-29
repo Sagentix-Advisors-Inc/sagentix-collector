@@ -22,13 +22,17 @@ import { join } from "node:path";
 import { DEFAULT_CATALOG_DIR, loadCatalog } from "../catalog.ts";
 import type { Outcome, OptionValue, Result, Source } from "../types.ts";
 import { scrub } from "./shared-cloud.ts";
+import { isObj, str, type Obj } from "./readonly_http.ts";
 import { pool } from "../pool.ts";
+import { childEnv, type Allow } from "../child_env.ts";
+import { createHash } from "node:crypto";
+import { attestReport, type ReportDigest } from "./report_files.ts";
 
 export const PROWLER_PROVIDERS = ["aws", "azure", "gcp", "kubernetes", "m365", "github", "googleworkspace", "okta", "cloudflare"] as const;
 export type ProwlerProvider = (typeof PROWLER_PROVIDERS)[number];
 
 /** The version the catalogues were built from (apps/sos-app/scripts/build_prowler_catalog.py). */
-export const PROWLER_VERSION = "5.47.0";
+export const PROWLER_VERSION = "5.52.0";
 
 /** Options that make Prowler write, fix or send, or that change the output the collector reads. */
 export const REFUSED_ARGS = [
@@ -101,7 +105,7 @@ export function authArgs(provider: ProwlerProvider, env: NodeJS.ProcessEnv): str
  * the client already stored serves both ways (2026-11-01: each control collected at least two ways): the collector's
  * name is copied to Prowler's when Prowler's is unset. Names from prowler/providers/<provider> in Prowler 5.47.0.
  */
-export function prowlerEnv(provider: ProwlerProvider, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+function withAliases(provider: ProwlerProvider, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const alias: Record<string, Record<string, string>> = {
     github: { GITHUB_PERSONAL_ACCESS_TOKEN: "GITHUB_TOKEN" },
     cloudflare: { CLOUDFLARE_API_TOKEN: "CLOUDFLARE_API_TOKEN_READONLY" },
@@ -114,22 +118,69 @@ export function prowlerEnv(provider: ProwlerProvider, env: NodeJS.ProcessEnv): N
   return out;
 }
 
+/**
+ * What each provider's Prowler reads, and nothing more (W4-04): a GitHub scan never sees the AWS keys, and no scan sees
+ * the collector's own key. Read from prowler/providers/<provider> at tag 5.52.0 (commit dea6645, read 2026-11-26):
+ * github_provider.py (GITHUB_PERSONAL_ACCESS_TOKEN, GITHUB_OAUTH_APP_TOKEN, GITHUB_APP_ID, GITHUB_APP_KEY),
+ * okta_provider.py (OKTA_ORG_DOMAIN, OKTA_CLIENT_ID, OKTA_PRIVATE_KEY, OKTA_PRIVATE_KEY_FILE, OKTA_SCOPES),
+ * googleworkspace_provider.py (GOOGLEWORKSPACE_*), m365_provider.py (AZURE_CLIENT_ID/SECRET/TENANT_ID,
+ * M365_CERTIFICATE_CONTENT), cloudflare (CLOUDFLARE_API_TOKEN, CLOUDFLARE_API_KEY, CLOUDFLARE_API_EMAIL),
+ * kubernetes (KUBECONFIG, K8S_SKIP_TLS_VERIFY, the in-cluster KUBERNETES_SERVICE_*). aws, azure and gcp read through their
+ * SDKs' own chains: boto3 (AWS_*, and PROWLER_AWS_* in aws_provider.py), azure-identity and the az CLI (AZURE_*, the
+ * managed-identity IDENTITY_ and MSI_ names), google-auth and gcloud (GOOGLE_*, CLOUDSDK_*, GCE_METADATA_HOST).
+ */
+export const PROWLER_ENV: Record<ProwlerProvider, Allow> = {
+  aws: { prefixes: ["AWS_", "PROWLER_AWS_"] },
+  azure: { prefixes: ["AZURE_"], names: ["IDENTITY_ENDPOINT", "IDENTITY_HEADER", "MSI_ENDPOINT", "MSI_SECRET"] },
+  gcp: { prefixes: ["GOOGLE_", "CLOUDSDK_"], names: ["GCE_METADATA_HOST"] },
+  kubernetes: { names: ["KUBECONFIG", "K8S_SKIP_TLS_VERIFY", "KUBERNETES_SERVICE_HOST", "KUBERNETES_SERVICE_PORT"] },
+  m365: { names: ["AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_CONFIG_DIR", "M365_CERTIFICATE_CONTENT", "PSModulePath"] },
+  github: { names: ["GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_OAUTH_APP_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_KEY"] },
+  googleworkspace: { prefixes: ["GOOGLEWORKSPACE_"] },
+  okta: { names: ["OKTA_ORG_DOMAIN", "OKTA_CLIENT_ID", "OKTA_PRIVATE_KEY", "OKTA_PRIVATE_KEY_FILE", "OKTA_SCOPES"] },
+  cloudflare: { names: ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_KEY", "CLOUDFLARE_API_EMAIL"] },
+};
+
+/** Prowler's environment for one provider: the collector's names copied to Prowler's, then only what that provider reads
+ *  (src/child_env.ts adds PATH, HOME, the temporary folder and the proxies). */
+export function prowlerEnv(provider: ProwlerProvider, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return childEnv(withAliases(provider, env), { names: [...(PROWLER_ENV[provider].names ?? []), "PYTHONDONTWRITEBYTECODE"], prefixes: PROWLER_ENV[provider].prefixes });
+}
+
 // ── OCSF → results ──────────────────────────────────────────────────────────────────────────────────
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const s = (v: unknown): string => (typeof v === "string" ? v : "");
+// isObj and str are readonly_http.ts's (W4-05); s() is str() with "" for a missing value.
+const s = (v: unknown): string => str(v) ?? "";
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 
-/** PASS → pass, FAIL → fail; MANUAL, a muted finding (OCSF status "Suppressed"), or anything else → skipped. */
-export function outcomeOf(f: Obj): Outcome {
-  if (s(f.status) === "Suppressed") return "skipped";
+/** Why a finding is not judged, kept apart (W4-05): a muted finding still carries Prowler's own verdict, a MANUAL one has
+ *  none. Before W4-05 both became a bare "skipped" and a muted FAIL read like a check Prowler could not run. */
+export type Unjudged = "muted" | "manual" | "unknown";
+
+/** PASS → pass, FAIL → fail; a muted finding (OCSF status "Suppressed"), MANUAL, or anything else → skipped, with why. */
+export function judgeFinding(f: Obj): { result: Outcome; why?: Unjudged; code: string } {
   const code = s(f.status_code).toUpperCase();
-  return code === "PASS" ? "pass" : code === "FAIL" ? "fail" : "skipped";
+  if (s(f.status) === "Suppressed") return { result: "skipped", why: "muted", code };
+  if (code === "PASS") return { result: "pass", code };
+  if (code === "FAIL") return { result: "fail", code };
+  return { result: "skipped", why: code === "MANUAL" ? "manual" : "unknown", code };
 }
 
-export interface ParseSummary { findings: number; kept: number; dropped: number; droppedChecks: string[]; muted: number; manual: number; merged: number }
+/** The outcome alone (judgeFinding without the reason). */
+export function outcomeOf(f: Obj): Outcome { return judgeFinding(f).result; }
+
+/** The words a detail starts with for a finding that is not judged. */
+const unjudgedNote = (why: Unjudged, code: string) =>
+  why === "muted" ? `muted in Prowler (status Suppressed; status_code ${code || "not given"})`
+  : why === "manual" ? "MANUAL: Prowler cannot judge this check automatically; a person must"
+  : `status_code ${JSON.stringify(code || "not given")} is neither PASS, FAIL nor MANUAL`;
+
+export interface ParseSummary { findings: number; kept: number; dropped: number; droppedChecks: string[]; muted: number; manual: number; merged: number;
+  /** The OCSF file read, by SHA-256 (W4-05); absent when parsed from memory. */
+  report?: ReportDigest }
+
+type Tally = { total: number; fail: number; pass: number; muted: number; manual: number };
 
 /**
  * Maps Prowler OCSF findings (Detection Findings), one at a time, to results. Findings whose check the catalogue does
@@ -139,7 +190,7 @@ export interface ParseSummary { findings: number; kept: number; dropped: number;
 class OcsfMerger {
   readonly summary: ParseSummary = { findings: 0, kept: 0, dropped: 0, droppedChecks: [], muted: 0, manual: 0, merged: 0 };
   private readonly dropped = new Set<string>();
-  private readonly byKey = new Map<string, { r: Result; details: string[]; len: number }>();
+  private readonly byKey = new Map<string, { r: Result; details: string[]; len: number; n: Tally }>();
   private readonly provider: string;
   private readonly known: ReadonlySet<string>;
   constructor(provider: string, known: ReadonlySet<string>) { this.provider = provider; this.known = known; }
@@ -156,8 +207,9 @@ class OcsfMerger {
     const prov = s(unmapped.provider) || this.provider;
     const check = `prowler.${prov}.${checkId}`;
     if (!checkId || !this.known.has(check)) { summary.dropped++; this.dropped.add(check); return; }
-    if (s(f.status) === "Suppressed") summary.muted++;
-    if (s(f.status_code).toUpperCase() === "MANUAL") summary.manual++;
+    const j = judgeFinding(f);
+    if (j.why === "muted") summary.muted++;
+    else if (j.why === "manual") summary.manual++;
     const res = Array.isArray(f.resources) && isObj(f.resources[0]) ? f.resources[0] : {};
     const cloud = isObj(f.cloud) ? f.cloud : {};
     const account = isObj(cloud.account) ? s(cloud.account.uid) : "";
@@ -167,11 +219,19 @@ class OcsfMerger {
     if (account && !resource.startsWith("arn:") && !resource.includes(account)) resource = `${account} ${resource}`;
     if (region && !resource.includes(region.replace(/^namespace /, ""))) resource = `${resource} [${region}]`;
     resource = resource.replace(EMAIL, "[email]").slice(0, 300);
-    const detail = (s(f.status_detail) || s(f.message)).replace(EMAIL, "[email]");
-    const result = outcomeOf(f);
+    const said = (s(f.status_detail) || s(f.message)).replace(EMAIL, "[email]");
+    const detail = j.why ? `${unjudgedNote(j.why, j.code)}${said ? `: ${said}` : ""}` : said;
+    const result = j.result;
     const key = `${check}|${resource}`;
     const prev = this.byKey.get(key);
-    if (!prev) { this.byKey.set(key, { r: { check, resource, result, detail: "" }, details: detail ? [detail] : [], len: detail.length }); return; }
+    const count = (n: Tally) => { n.total++; if (result === "fail") n.fail++; else if (result === "pass") n.pass++; else if (j.why === "muted") n.muted++; else if (j.why === "manual") n.manual++; };
+    if (!prev) {
+      const n: Tally = { total: 0, fail: 0, pass: 0, muted: 0, manual: 0 };
+      count(n);
+      this.byKey.set(key, { r: { check, resource, result, detail: "" }, details: detail ? [detail] : [], len: detail.length, n });
+      return;
+    }
+    count(prev.n);
     summary.merged++;
     const rank = (o: Outcome) => (o === "fail" ? 2 : o === "pass" ? 1 : 0);
     if (rank(result) > rank(prev.r.result)) prev.r.result = result;
@@ -181,11 +241,20 @@ class OcsfMerger {
   }
 
   finish(): { results: Result[]; summary: ParseSummary } {
-    const results = [...this.byKey.values()].map(({ r, details }) => ({ ...r, detail: details.join(" | ").slice(0, 1000) }));
+    // A merged result starts with its counts, before the 1,000-character cut (W4-05): "312 of 340 findings failed" stays
+    // readable however many details follow, where before only the first few details said anything.
+    const results = [...this.byKey.values()].map(({ r, details, n }) => ({ ...r, detail: `${n.total > 1 ? `${tallyOf(n)}: ` : ""}${details.join(" | ")}`.slice(0, 1000) }));
     this.summary.kept = results.length;
     this.summary.droppedChecks = [...this.dropped].sort();
     return { results, summary: this.summary };
   }
+}
+
+/** "3 of 5 findings failed, 1 passed, 1 muted" for a merged result. */
+function tallyOf(n: Tally): string {
+  const rest = [n.pass && `${n.pass} passed`, n.muted && `${n.muted} muted`, n.manual && `${n.manual} manual`,
+    (n.total - n.fail - n.pass - n.muted - n.manual) && `${n.total - n.fail - n.pass - n.muted - n.manual} not judged`].filter(Boolean);
+  return `${n.fail} of ${n.total} findings on this resource failed${rest.length ? `, ${rest.join(", ")}` : ""}`;
 }
 
 /** The output is not OCSF: the file is wrong, whichever way it was made. */
@@ -254,15 +323,32 @@ export async function* jsonArrayElements(chunks: AsyncIterable<string>): AsyncGe
   if (state !== "post") throw NOT_JSON("the file ends inside the array");
 }
 
-/** Maps a Prowler OCSF file, streamed (see jsonArrayElements). */
+/** The file's text, chunk by chunk, hashing the raw bytes on the way (a multi-byte character split across two chunks is
+ *  joined by the decoder's stream mode). */
+async function* hashedText(path: string, hash: ReturnType<typeof createHash>, size: { n: number }): AsyncGenerator<string> {
+  const dec = new TextDecoder("utf-8");
+  for await (const chunk of createReadStream(path, { highWaterMark: 1 << 20 })) {
+    const b = chunk as Buffer;
+    hash.update(b);
+    size.n += b.byteLength;
+    yield dec.decode(b, { stream: true });
+  }
+  const tail = dec.decode();
+  if (tail) yield tail;
+}
+
+/** Maps a Prowler OCSF file, streamed (see jsonArrayElements), and binds its SHA-256 to the run (W4-05). */
 export async function parseOcsfFile(path: string, provider: string, known: ReadonlySet<string>): Promise<{ results: Result[]; summary: ParseSummary }> {
   const m = new OcsfMerger(provider, known);
-  for await (const el of jsonArrayElements(createReadStream(path, { encoding: "utf8", highWaterMark: 1 << 20 }))) {
+  const hash = createHash("sha256"), size = { n: 0 };
+  for await (const el of jsonArrayElements(hashedText(path, hash, size))) {
     let f: unknown;
     try { f = JSON.parse(el); } catch (e) { throw NOT_JSON((e as Error).message); }
     m.add(f);
   }
-  return m.finish();
+  const out = m.finish();
+  out.summary.report = attestReport(path, new Uint8Array(0), { sha256: hash.digest("hex"), bytes: size.n });
+  return out;
 }
 
 // ── Subprocess ──────────────────────────────────────────────────────────────────────────────────────
@@ -278,16 +364,17 @@ export const spawnProwler: ProwlerSpawner = (bin, args, env) => new Promise((res
   p.on("close", (code) => resolve({ code, stderr: err }));
 });
 
-/** Runs Prowler into a fresh directory and maps its OCSF file, streamed, before the directory goes. A non-zero exit is an error. */
+/** Runs Prowler into a fresh directory and maps its OCSF file, streamed, before the directory goes. A non-zero exit is an error.
+ *  `env` is the run's whole environment: the scope and auth flags are read from it, and Prowler gets prowlerEnv() of it. */
 export async function runProwler(provider: ProwlerProvider, o: { bin: string; extra: string[]; env: NodeJS.ProcessEnv; spawner: ProwlerSpawner; known: ReadonlySet<string> }): Promise<Parsed> {
   const bad = o.extra.filter((a) => REFUSED_ARGS.includes(a.split("=")[0]));
   if (bad.length) throw new Error(`--prowler-args may not carry ${bad.join(", ")}: the collector reads Prowler's output read-only and sends nothing elsewhere.`);
   const dir = mkdtempSync(join(tmpdir(), "sagentix-prowler-"));
   try {
     const args = [provider, "--output-formats", "json-ocsf", "--output-directory", dir, "--output-filename", "sagentix",
-      "--no-banner", "--ignore-exit-code-3", ...authArgs(provider, o.env), ...o.extra];
+      "--no-banner", "--ignore-exit-code-3", ...authArgs(provider, withAliases(provider, o.env)), ...o.extra];
     let run: ProwlerRun;
-    try { run = await o.spawner(o.bin, args, o.env); } catch (e) {
+    try { run = await o.spawner(o.bin, args, prowlerEnv(provider, o.env)); } catch (e) {
       throw new Error(`cannot run ${o.bin} (${(e as NodeJS.ErrnoException).code ?? String(e)}); install prowler==${PROWLER_VERSION} or pass --prowler-bin.`);
     }
     if (run.code !== 0) throw new Error(`${o.bin} ${provider} exited ${run.code}: ${run.stderr.trim().split("\n").slice(-5).join(" / ")}`);
@@ -340,7 +427,7 @@ export const prowler: Source = {
       }
       const spawner = (ctx.clients.prowler as ProwlerSpawner | undefined) ?? spawnProwler;
       const extra = one(ctx.opts["prowler-args"]) ? splitArgs(one(ctx.opts["prowler-args"])!) : [];
-      return runProwler(provider, { bin: one(ctx.opts["prowler-bin"]) ?? "prowler", extra, env: prowlerEnv(provider, ctx.env), spawner, known });
+      return runProwler(provider, { bin: one(ctx.opts["prowler-bin"]) ?? "prowler", extra, env: ctx.env, spawner, known });
     };
     const outcomes = await pool(providers as ProwlerProvider[], PROWLER_PARALLEL, one_);
     const results: Result[] = [];
@@ -359,7 +446,10 @@ export const prowler: Source = {
       results.push(...r);
       ctx.warn(`prowler: ${summary.findings} findings; ${summary.kept} results (${summary.merged} merged into the same check and resource, ` +
         `${summary.muted} muted and ${summary.manual} manual sent as skipped); ${summary.dropped} findings dropped from ${summary.droppedChecks.length} checks not in the catalogue` +
-        (summary.droppedChecks.length ? `: ${summary.droppedChecks.slice(0, 20).join(", ")}${summary.droppedChecks.length > 20 ? ", …" : ""}` : ""));
+        (summary.droppedChecks.length ? `: ${summary.droppedChecks.slice(0, 20).join(", ")}${summary.droppedChecks.length > 20 ? ", …" : ""}` : "") +
+        (summary.report ? `; read ${summary.report.file} (${summary.report.bytes} bytes, SHA-256 ${summary.report.sha256})` : ""));
+      // Every dropped check, not the first 20 (W4-05): the list is what tells which catalogue entries to add.
+      if (summary.droppedChecks.length > 20) ctx.warn(`prowler: all ${summary.droppedChecks.length} checks not in the catalogue: ${summary.droppedChecks.join(", ")}`);
     }
     if (failures.length === providers.length) throw failures[0];
     return scrub(results, SECRET_ENVS.map((n) => ctx.env[n]));

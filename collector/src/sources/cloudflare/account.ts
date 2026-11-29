@@ -16,15 +16,18 @@
 //   GET /accounts/{a}/r2/buckets                           Workers R2 Storage Read
 //   GET /accounts/{a}/r2/buckets/{b}/domains/managed       Workers R2 Storage Read (com.cloudflare.edge.r2.bucket.read)
 //   GET /accounts/{a}/gateway/configuration                Zero Trust Read [unconfirmed: the OpenAPI names no group]
+//   GET /accounts/{a}/alerting/v3/available_alerts         Notifications Read (or Account Settings Read)
+//   GET /accounts/{a}/cfd_tunnel                           Cloudflare Tunnel Read (or Cloudflare One Connectors Read)
+//   GET /accounts/{a}/cfd_tunnel/{id}/configurations       Cloudflare Tunnel Read (or Cloudflare One Connectors Read)
 
 import type { Outcome, Read, Result } from "../../types.ts";
-import { arr, durationSeconds, getAll, isObj, ok, resultOf, safeGet, str, why, type CfResponse, type CloudflareApi, type Obj } from "./api.ts";
+import { arr, cutNote, durationSeconds, getAll, isObj, ok, resultOf, safeGet, str, why, type CfResponse, type CloudflareApi, type Obj } from "./api.ts";
 
 export const ACCOUNT_CHECKS = [
   "account_enforces_2fa", "members_have_2fa", "super_admins_limited", "audit_log_available",
   "account_tokens_expire", "security_notifications", "access_apps_have_policies", "access_mfa_required",
   "access_session_duration", "gateway_dns_filtering", "device_posture_rules", "r2_public_access_off",
-  "gateway_antivirus",
+  "gateway_antivirus", "usage_notification", "tunnels_behind_access",
 ] as const;
 export type AccountCheck = (typeof ACCOUNT_CHECKS)[number];
 
@@ -40,6 +43,14 @@ export const SECURITY_ALERT_TYPES = new Set([
   "bgp_hijack_notification", "scriptmonitor_alert_new_malicious_scripts", "scriptmonitor_alert_new_malicious_url",
   "scriptmonitor_alert_new_malicious_hosts", "scriptmonitor_alert_new_code_change_detections",
 ]);
+
+/** Notification types about spend or usage against a limit (P08, 2026-11-28). "List Notification policies" and "Get Alert
+ *  Types" (developers.cloudflare.com/api/resources/alerting/subresources/policies/methods/list/ and …/available_alerts/
+ *  methods/list/, read 2026-11-28): of the alert_type enum's 91 values, only these two concern usage or a budget;
+ *  billing_usage_alert carries filters product[] and limit[]. "Available notifications" (developers.cloudflare.com/
+ *  notifications/notification-available/, read 2026-11-28): usage-based billing needs a Professional plan or higher on a
+ *  Pay-as-you-go account; "Most Enterprise contract accounts are not supported". */
+export const USAGE_ALERT_TYPES = new Set(["billing_usage_alert", "billing_budget_alert"]);
 
 /** Access application types that carry no access policies of their own. */
 const NO_POLICY_APP_TYPES = new Set(["bookmark", "app_launcher", "warp", "biso"]);
@@ -129,6 +140,7 @@ export async function accountChecks(api: CloudflareApi, account: string, o: Acco
 
   await r2(api, ap, out);
   await antivirus(api, ap, out);
+  await tunnels(api, ap, out);
   return out.results;
 }
 
@@ -156,10 +168,16 @@ async function antivirus(api: CloudflareApi, ap: string, out: Out): Promise<void
 }
 
 async function members(api: CloudflareApi, ap: string, out: Out, maxSuper: number): Promise<void> {
-  const m = await getAll(api, `${ap}/members`, 50, 20);
+  const m = await getAll(api, `${ap}/members`);
   if ("error" in m) {
     out.skip("members_have_2fa", m.error, "members");
     out.skip("super_admins_limited", m.error, "members");
+    return;
+  }
+  // Both checks judge the whole membership: an unfinished list could hide a member without 2FA or another Super Admin.
+  if (m.truncated) {
+    out.add("members_have_2fa", "skipped", cutNote("member", m), out.resource, { method: "config-read", itemsRead: m.items.length, pagesRead: m.pages, complete: false });
+    out.add("super_admins_limited", "skipped", cutNote("member", m), out.resource, { method: "config-read", itemsRead: m.items.length, pagesRead: m.pages, complete: false });
     return;
   }
   // Emails are never sent to sos-app; member ids are.
@@ -184,8 +202,10 @@ async function members(api: CloudflareApi, ap: string, out: Out, maxSuper: numbe
 }
 
 async function tokens(api: CloudflareApi, ap: string, out: Out): Promise<void> {
-  const t = await getAll(api, `${ap}/tokens`, 50, 20);
+  const t = await getAll(api, `${ap}/tokens`);
   if ("error" in t) return out.skip("account_tokens_expire", t.error, "account-owned API tokens");
+  // Each token seen is still judged; the tokens past the last page read get one explicit skipped result for the account.
+  if (t.truncated) out.add("account_tokens_expire", "skipped", cutNote("API token", t), out.resource, { method: "config-read", itemsRead: t.items.length, pagesRead: t.pages, complete: false });
   const active = t.items.filter(isObj).filter((x) => x.status === undefined || x.status === "active");
   if (!active.length) return out.add("account_tokens_expire", "skipped", "no active account-owned API token is listed");
   for (const x of active) {
@@ -198,12 +218,70 @@ async function tokens(api: CloudflareApi, ap: string, out: Out): Promise<void> {
 
 async function notifications(api: CloudflareApi, ap: string, out: Out): Promise<void> {
   const n = await safeGet(api, `${ap}/alerting/v3/policies`);
-  if (!ok(n) || !Array.isArray(resultOf(n))) return out.skip("security_notifications", n, "notification policies");
+  if (!ok(n) || !Array.isArray(resultOf(n))) {
+    out.skip("security_notifications", n, "notification policies");
+    return out.skip("usage_notification", n, "notification policies");
+  }
   const all = (resultOf(n) as unknown[]).filter(isObj);
   const sec = all.filter((p) => p.enabled === true && SECURITY_ALERT_TYPES.has(String(p.alert_type)));
   const types = [...new Set(sec.map((p) => String(p.alert_type)))];
   out.add("security_notifications", sec.length ? "pass" : "fail",
     `${all.length} notification polic(ies), ${sec.length} enabled for attack or security alerts${types.length ? ` (${types.join(", ")})` : ""}; at least one required`);
+
+  // usage_notification: an enabled usage or budget alert; when none, available_alerts tells "not set" from "not offered".
+  const use = all.filter((p) => p.enabled === true && USAGE_ALERT_TYPES.has(String(p.alert_type)));
+  if (use.length) return out.add("usage_notification", "pass", `${use.length} enabled usage or budget notification polic(ies) (${[...new Set(use.map((p) => String(p.alert_type)))].join(", ")})`);
+  const av = await safeGet(api, `${ap}/alerting/v3/available_alerts`);
+  const groups = resultOf(av);
+  if (!ok(av) || !isObj(groups)) return out.skip("usage_notification", av, "the account's available alert types");
+  const offered = Object.values(groups).flatMap((g) => arr(g).filter(isObj).map((x) => String(x.type))).filter((t) => USAGE_ALERT_TYPES.has(t));
+  if (!offered.length) out.add("usage_notification", "skipped", "the account is not offered a usage-based billing or budget alert (Cloudflare offers them to Pay-as-you-go accounts on a paid plan; most Enterprise contracts are not supported)");
+  else out.add("usage_notification", "fail", `${all.length} notification polic(ies), none enabled for usage or budget (${offered.join(", ")} offered to this account); at least one required`);
+}
+
+// tunnels_behind_access (P08, 2026-11-28): every public hostname a remotely managed Cloudflare Tunnel
+// publishes either requires Access at the tunnel (originRequest.access.required) or is the domain of an Access application.
+// "List Cloudflare Tunnels" (developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/
+// methods/list/, read 2026-11-28): permission Cloudflare Tunnel Read (also Cloudflare One Connectors Read, Cloudflare One
+// Connector: cloudflared Read or Connectivity Directory Read); ?is_deleted=false; config_src local|cloudflare (remote_config is
+// deprecated); per_page up to 1000. "Get configuration" (…/cloudflared/subresources/configurations/methods/get/, read
+// 2026-11-28): result.config.ingress[] { hostname, service, originRequest.access { required, teamName, audTag } }, and a
+// top-level config.originRequest. A locally managed tunnel keeps its ingress in a file on the origin, so it is skipped.
+// Access applications (…/access/subresources/applications/methods/list/, read 2026-11-28): destinations[].uri for public
+// destinations, then domain; self_hosted_domains is deprecated ("supported until November 21, 2025") and not read.
+const hostOf = (u: string) => u.replace(/^[a-z]+:\/\//i, "").split(/[/:]/)[0].toLowerCase();
+async function tunnels(api: CloudflareApi, ap: string, out: Out): Promise<void> {
+  const t = await getAll(api, `${ap}/cfd_tunnel?is_deleted=false`, 1000, 10);
+  if ("error" in t) return out.skip("tunnels_behind_access", t.error, "Cloudflare Tunnels (the token needs Cloudflare Tunnel Read)");
+  const live = t.items.filter(isObj).filter((x) => !x.deleted_at);
+  if (!live.length) return out.add("tunnels_behind_access", "skipped", "the account has no Cloudflare Tunnel");
+  const apps = await getAll(api, `${ap}/access/apps`);
+  if ("error" in apps) return out.skip("tunnels_behind_access", apps.error, "Access applications");
+  const covered = new Set<string>();
+  for (const a of apps.items.filter(isObj)) {
+    for (const d of arr(a.destinations).filter(isObj)) if (d.type === "public" && typeof d.uri === "string") covered.add(hostOf(d.uri));
+    if (typeof a.domain === "string") covered.add(hostOf(a.domain));
+  }
+  // A wildcard application ("*.example.com") covers the names under it.
+  const isCovered = (h: string) => covered.has(h) || [...covered].some((c) => c.startsWith("*.") && h.endsWith(c.slice(1)));
+  for (const x of live) {
+    const resource = `tunnel ${String(x.name ?? "")} (${String(x.id ?? "?")})`.slice(0, 300);
+    const remote = x.config_src === "cloudflare" || (x.config_src === undefined && x.remote_config === true);
+    if (!remote) { out.add("tunnels_behind_access", "skipped", "locally managed tunnel: its ingress rules live in a file on the origin, not readable through the API", resource); continue; }
+    const c = await safeGet(api, `${ap}/cfd_tunnel/${enc(String(x.id))}/configurations`);
+    const res = resultOf(c);
+    if (!ok(c) || !isObj(res)) { out.skip("tunnels_behind_access", c, "the tunnel's configuration", resource); continue; }
+    const cfg = isObj(res.config) ? res.config : {};
+    const top = isObj(cfg.originRequest) && isObj(cfg.originRequest.access) && cfg.originRequest.access.required === true;
+    const rules = arr(cfg.ingress).filter(isObj).filter((r) => typeof r.hostname === "string" && r.hostname);
+    if (!rules.length) { out.add("tunnels_behind_access", "skipped", "the tunnel publishes no public hostname", resource); continue; }
+    const open = rules.filter((r) => {
+      const own = isObj(r.originRequest) && isObj(r.originRequest.access) ? r.originRequest.access.required : undefined;
+      return !(own === true || (own === undefined && top) || isCovered(String(r.hostname).toLowerCase()));
+    }).map((r) => String(r.hostname));
+    out.add("tunnels_behind_access", open.length ? "fail" : "pass",
+      `${rules.length} public hostname(s), ${open.length} neither requiring Access at the tunnel nor matching an Access application${open.length ? ` (${open.slice(0, 10).join(", ")})` : ""}; none allowed`, resource);
+  }
 }
 
 type Rule = Obj;
@@ -228,8 +306,9 @@ const independentMfa = (policy: Obj, app: Obj, orgOn: boolean): boolean => {
 
 async function access(api: CloudflareApi, ap: string, out: Out): Promise<void> {
   const checks: AccountCheck[] = ["access_apps_have_policies", "access_mfa_required", "access_session_duration"];
-  const apps = await getAll(api, `${ap}/access/apps`, 50, 20);
+  const apps = await getAll(api, `${ap}/access/apps`);
   if ("error" in apps) { for (const c of checks) out.skip(c, apps.error, "Access applications"); return; }
+  if (apps.truncated) for (const c of checks) out.add(c, "skipped", cutNote("Access application", apps), out.resource, { method: "config-read", itemsRead: apps.items.length, pagesRead: apps.pages, complete: false });
   const list = apps.items.filter(isObj).filter((a) => !NO_POLICY_APP_TYPES.has(String(a.type)));
   if (!list.length) { for (const c of checks) out.add(c, "skipped", "the account has no Access application that takes policies"); return; }
   // An unreadable organisation counts as no organisation-wide MFA: the app and policy levels still show.

@@ -18,7 +18,7 @@
 import type { Read, Result, SourceContext } from "../types.ts";
 import { directoryFor, type Account, type Directory } from "./directory.ts";
 import { readTable } from "./lms.ts";
-import { DAY_MS, firstIds, intOpt, type HttpResponse } from "./readonly_http.ts";
+import { optStr, DAY_MS, firstIds, intOpt, type HttpResponse } from "./readonly_http.ts";
 
 export const HRIS_CHECKS = ["leaver_access_removed", "hire_acknowledgement", "hire_training", "hire_background_check", "org_chart_complete"] as const;
 export type HrisCheck = (typeof HRIS_CHECKS)[number];
@@ -58,7 +58,6 @@ export function hrisOptionSpecs(p: string) {
   };
 }
 
-const optStr = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 export const isoDay = (v: unknown): string | undefined => {
   const s = typeof v === "string" ? v.trim().slice(0, 10) : "";

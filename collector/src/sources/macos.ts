@@ -48,7 +48,7 @@ import { Emitter } from "./readonly_http.ts";
 import { ageDays, cleanSerial, posInt } from "./device_common.ts";
 
 export const MACOS_CHECKS = ["disk_encryption", "os_updates_installed", "automatic_updates", "malware_protection", "malware_definitions_current",
-  "system_integrity", "firewall", "screen_lock", "auto_login_off", "backup_recent", "backup_encrypted"] as const;
+  "system_integrity", "firewall", "screen_lock", "auto_login_off", "backup_recent", "backup_encrypted", "removable_media_restricted"] as const;
 type C = (typeof MACOS_CHECKS)[number];
 
 export const DEFAULTS = { lockSeconds: 900, xprotectDays: 14, backupDays: 7 } as const;
@@ -71,6 +71,7 @@ const CMD = {
   firewall: "/usr/libexec/ApplicationFirewall/socketfilterfw", sysadminctl: "/usr/sbin/sysadminctl", pmset: "/usr/bin/pmset",
   defaults: "/usr/bin/defaults", softwareupdate: "/usr/sbin/softwareupdate", ioreg: "/usr/sbin/ioreg", swVers: "/usr/bin/sw_vers",
   ccc: "/Applications/Carbon Copy Cloner.app/Contents/MacOS/ccc", diskutil: "/usr/sbin/diskutil", cat: "/bin/cat",
+  profiles: "/usr/bin/profiles",
 } as const;
 const BZ = "/Library/Backblaze.bzpkg/bzdata";
 
@@ -155,10 +156,14 @@ export function powerSources(custom: string): [string, string][] {
   return out;
 }
 
+/** True when a `defaults export … -` answer is a property list, XML or binary. */
+const isPlist = (t: string) => /<plist[\s>]/.test(t) || t.startsWith("bplist");
+
 export async function runMacos(exec: MacExec, o: { lockSeconds: number; xprotectDays: number; backupDays: number }, now: Date): Promise<Result[]> {
   const sh = (c: string, a: string[], t?: number) => exec(c, a, t);
   const [ver, serialOut] = await Promise.all([sh(CMD.swVers, ["-productVersion"]), sh(CMD.ioreg, ["-rd1", "-c", "IOPlatformExpertDevice"])]);
-  const osVersion = ver.code === 0 ? ver.stdout.trim() : undefined;
+  // An empty or unexpected answer (a wrapper, a localized message) is no version: only digits and dots count (W4-05).
+  const osVersion = ver.code === 0 && /^\d+(\.\d+){0,3}$/.test(ver.stdout.trim()) ? ver.stdout.trim() : undefined;
   const serial = cleanSerial(serialOut.stdout.match(/"IOPlatformSerialNumber"\s*=\s*"([^"]+)"/)?.[1]);
   const out = new Emitter<C>("macos", `mac${serial ? ` serial ${serial}` : ""}${osVersion ? ` macOS ${osVersion}` : ""}`);
   const gone = (r: Run, what: string, c: C) => { out.add(c, "skipped", r.missing ? `${what} is not on this Mac` : `${what} answered exit ${r.code}`); };
@@ -178,6 +183,8 @@ export async function runMacos(exec: MacExec, o: { lockSeconds: number; xprotect
   const prefs = await sh(CMD.defaults, ["export", "/Library/Preferences/com.apple.SoftwareUpdate", "-"]);
   if (prefs.code !== 0 && !prefs.missing) out.add("automatic_updates", "pass", `no software-update preference is set, so every automatic option is on (Apple's default)`);
   else if (prefs.missing) gone(prefs, "defaults", "automatic_updates");
+  // Exit 0 with no property list (empty output, or a message) shows nothing: not read as "every option on" (W4-05).
+  else if (!isPlist(prefs.stdout)) out.add("automatic_updates", "skipped", "defaults export com.apple.SoftwareUpdate answered with no property list");
   else {
     // macOS 27 dropped the "Check for updates" switch: Apple's "Software Update settings on Mac" (support.apple.com/
     // guide/mac-help/mchla7037245, macOS 27 edition, read 2026-10-26) lists only "Download new updates when available",
@@ -234,6 +241,8 @@ export async function runMacos(exec: MacExec, o: { lockSeconds: number; xprotect
 
   const lw = await sh(CMD.defaults, ["export", "/Library/Preferences/com.apple.loginwindow", "-"]);
   if (lw.missing) gone(lw, "defaults", "auto_login_off");
+  // A failed or empty export once passed as "automatic login is off" because no autoLoginUser key was in it (W4-05).
+  else if (lw.code !== 0 || !isPlist(lw.stdout)) out.add("auto_login_off", "skipped", `defaults export com.apple.loginwindow ${lw.code !== 0 ? `answered exit ${lw.code}` : "answered with no property list"}`);
   else out.add("auto_login_off", /<key>autoLoginUser<\/key>/.test(lw.stdout) ? "fail" : "pass",
     /<key>autoLoginUser<\/key>/.test(lw.stdout) ? "automatic login is on" : "automatic login is off");
 
@@ -276,7 +285,38 @@ export async function runMacos(exec: MacExec, o: { lockSeconds: number; xprotect
   else out.add("backup_recent", stale.length ? "fail" : "pass", `${[...stale, ...recent].join("; ")} (at most ${o.backupDays})`);
   if (!plain.length && !sealed.length) out.add("backup_encrypted", "skipped", "no Time Machine, Carbon Copy Cloner or Backblaze backup found");
   else out.add("backup_encrypted", plain.length ? "fail" : "pass", [...plain, ...sealed].join("; "));
+  await removableMedia(sh, out);
   return out.results;
+}
+
+/** The managed-preference file MDM writes for the legacy com.apple.systemuiserver payload. */
+export const SYSTEMUISERVER_MANAGED = "/Library/Managed Preferences/com.apple.systemuiserver.plist";
+
+// External storage restricted (P08, 2026-11-28). Apple's two ways, both delivered only by device management:
+//   the declarative "Disk Management Settings" (developer.apple.com/documentation/devicemanagement/diskmanagementsettings
+//     and …/diskmanagementsettingsrestrictionsobject, read 2026-11-28): declaration com.apple.configuration.diskmanagement.
+//     settings, macOS 15+, Restrictions.ExternalStorage "Allowed" | "ReadOnly" | "Disallowed"; Apple's deployment guide
+//     (support.apple.com/guide/deployment/dep2b9f009ed, read 2026-11-28) says it needs a supervised device;
+//   the legacy com.apple.systemuiserver payload, mount-controls → harddisk-external: an array of "authenticate" |
+//     "read-only" | "deny" | "eject" (github.com/apple/device-management, release branch, mdm/profiles/
+//     com.apple.systemuiserver.yaml, read 2026-11-28), deprecated since macOS 11.
+// Neither is documented as readable without root: man profiles (macOS 27.2.1, read 2026-11-28) lists device profiles
+// only "when running as root". What a signed-in user can read: `profiles status -type enrollment` ("MDM enrollment: No"
+// on an unmanaged Mac, run 2026-11-28 on macOS 27.2.1) and the managed-preferences folder, which MDM writes world-readable
+// [observed, not documented]. Therefore: no device management → fail, since neither restriction can be in force; a
+// legacy payload that denies or makes external disks read-only → pass; managed but nothing visible → skipped, because a
+// declaration may be in force and cannot be read without root.
+async function removableMedia(sh: (c: string, a: string[], t?: number) => Promise<Run>, out: Emitter<C>): Promise<void> {
+  const en = await sh(CMD.profiles, ["status", "-type", "enrollment"]);
+  const mdm = en.stdout.match(/MDM enrollment:\s*(\S+)/)?.[1];
+  if (!mdm) { out.add("removable_media_restricted", "skipped", en.missing ? "profiles is not on this Mac" : `profiles status -type enrollment answered exit ${en.code} with no MDM enrollment line`); return; }
+  if (/^No$/i.test(mdm)) { out.add("removable_media_restricted", "fail", "the Mac is not enrolled in device management (MDM enrollment: No), so no external-storage restriction can be in force; a Disk Management declaration or a systemuiserver mount-controls payload is required"); return; }
+  const mp = await sh(CMD.defaults, ["export", SYSTEMUISERVER_MANAGED.replace(/\.plist$/, ""), "-"]);
+  const ext = mp.code === 0 && isPlist(mp.stdout) ? mp.stdout.match(/<key>harddisk-external<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] : undefined;
+  const vals = ext ? [...ext.matchAll(/<string>([^<]+)<\/string>/g)].map((m) => m[1]) : [];
+  if (vals.some((v) => v === "deny" || v === "read-only"))
+    out.add("removable_media_restricted", "pass", `MDM enrollment: ${mdm}; managed mount-controls harddisk-external is [${vals.join(", ")}]; "deny" or "read-only" required`);
+  else out.add("removable_media_restricted", "skipped", `MDM enrollment: ${mdm}; ${vals.length ? `managed mount-controls harddisk-external is [${vals.join(", ")}], which neither denies nor makes external disks read-only, and` : "no managed mount-controls payload is visible, and"} a Disk Management declaration (Restrictions.ExternalStorage) cannot be read without root`);
 }
 
 export const macos: Source = {

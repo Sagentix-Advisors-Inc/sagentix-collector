@@ -9,6 +9,15 @@
 //                  MisconfSummary: { Successes, Failures },
 //                  Misconfigurations: [ { ID, AVDID, Severity, Status: PASS|FAIL|EXCEPTION } ] } ] }
 //
+// db_current (P08, 2026-11-28): the vulnerability database's age when the scan ran. A standalone JSON
+// report carries no database time: "Reporting" (trivy.dev/docs/latest/guide/configuration/reporting/, docs v0.76, read
+// 2026-11-28) shows SchemaVersion, CreatedAt, ArtifactName, ArtifactType and Metadata only, and pkg/types/report.go
+// (v0.76.2, read 2026-11-28) fills Trivy.Server.VulnerabilityDB only in client/server mode ("Client/Server",
+// trivy.dev/docs/latest/guide/references/modes/client-server/, read 2026-11-28, shows VulnerabilityDB {Version,
+// NextUpdate, UpdatedAt, DownloadedAt}). Otherwise the pipeline saves `trivy version --format json` with the scan's
+// --cache-dir (trivy.dev/docs/latest/references/configuration/cli/trivy_version/, read 2026-11-28; its fields are in
+// pkg/version/version.go, not on the page) and passes it as --trivy-version-report.
+//
 // Results carry counts, severities and the public advisory or check ids (CVE-…, AVD-…/DS-…), never
 // file contents, package paths or the scanned image's configuration.
 
@@ -17,10 +26,17 @@ import type { Result, Source, SourceContext } from "../types.ts";
 import { arr, isObj, str, Results, type Obj } from "./shared-cloud.ts";
 import { bySeverity, idList, localTarget, paths, posNum, readJsonFile, staleness } from "./report_files.ts";
 
-export const TRIVY_CHECKS = ["iac_no_high_misconfig", "image_no_critical_vulns", "dependencies_no_critical_vulns"] as const;
+export const TRIVY_CHECKS = ["iac_no_high_misconfig", "image_no_critical_vulns", "dependencies_no_critical_vulns", "db_current"] as const;
 type C = (typeof TRIVY_CHECKS)[number];
 export const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN"] as const;
-const DEFAULTS = { maxAgeDays: 30, misconfig: ["CRITICAL", "HIGH"], vuln: ["CRITICAL"] };
+const DEFAULTS = { maxAgeDays: 30, dbDays: 5, misconfig: ["CRITICAL", "HIGH"], vuln: ["CRITICAL"] };
+
+/** VulnerabilityDB.UpdatedAt from a report made in client/server mode, or from `trivy version --format json`. */
+const dbUpdatedAt = (x: unknown): string | undefined => {
+  if (!isObj(x)) return undefined;
+  const v = isObj(x.VulnerabilityDB) ? x.VulnerabilityDB : isObj(x.Trivy) && isObj(x.Trivy.Server) && isObj(x.Trivy.Server.VulnerabilityDB) ? x.Trivy.Server.VulnerabilityDB : undefined;
+  return v ? str(v.UpdatedAt) : undefined;
+};
 
 const sevList = (v: unknown, d: string[]) => {
   const xs = (typeof v === "string" ? v.split(",") : []).map((s) => s.trim().toUpperCase()).filter((s) => (SEVERITIES as readonly string[]).includes(s));
@@ -49,6 +65,8 @@ export const trivy: Source = {
   name: "trivy",
   options: {
     "trivy-report": { type: "string", multiple: true, help: "Trivy JSON report (`trivy … --format json --output <file>`); repeatable" },
+    "trivy-version-report": { type: "string", help: "`trivy version --format json` saved with the scan's --cache-dir, for db_current" },
+    "trivy-db-max-age-days": { type: "string", help: `days the vulnerability database may be older than the scan (default ${DEFAULTS.dbDays}, Grype's own default)` },
     "trivy-max-age-days": { type: "string", help: `days a report stays current (default ${DEFAULTS.maxAgeDays})` },
     "trivy-misconfig-severities": { type: "string", help: `misconfiguration severities that fail (default ${DEFAULTS.misconfig.join(",")})` },
     "trivy-vuln-severities": { type: "string", help: `vulnerability severities that fail (default ${DEFAULTS.vuln.join(",")})` },
@@ -65,6 +83,9 @@ export const trivy: Source = {
     const maxAge = posNum(ctx.opts["trivy-max-age-days"], DEFAULTS.maxAgeDays);
     const misSev = sevList(ctx.opts["trivy-misconfig-severities"], DEFAULTS.misconfig);
     const vulnSev = sevList(ctx.opts["trivy-vuln-severities"], DEFAULTS.vuln);
+    const dbDays = posNum(ctx.opts["trivy-db-max-age-days"], DEFAULTS.dbDays);
+    const vf = typeof ctx.opts["trivy-version-report"] === "string" ? readJsonFile(ctx.opts["trivy-version-report"]) : undefined;
+    const versionDb = vf && !("error" in vf) ? dbUpdatedAt(vf.data) : undefined;
     for (const f of files) {
       const r = readJsonFile(f);
       if ("error" in r) { out.skipAll(TRIVY_CHECKS, `trivy ${basename(f)}`, r.error); continue; }
@@ -103,6 +124,16 @@ export const trivy: Source = {
       else out.skip("image_no_critical_vulns", resource, `the report is of a ${type}, not a container image`);
       if (type === "filesystem" || type === "repository") vulnCheck(out, "dependencies_no_critical_vulns", resource, results, ["lang-pkgs", "os-pkgs"], vulnSev);
       else out.skip("dependencies_no_critical_vulns", resource, `the report is of a ${type}, not a filesystem or repository`);
+
+      const own = dbUpdatedAt(d), upd = own ?? versionDb, at = Date.parse(created ?? r.mtime.toISOString());
+      if (!upd || !Number.isFinite(Date.parse(upd))) out.skip("db_current", resource, vf && "error" in vf
+        ? `--trivy-version-report not readable: ${vf.error}`
+        : "the report carries no vulnerability database time (only client/server reports do); give --trivy-version-report with `trivy version --format json` saved by the same job");
+      else {
+        const days = (at - Date.parse(upd)) / 86_400_000;
+        out.add("db_current", resource, days <= dbDays ? "pass" : "fail",
+          `vulnerability database updated ${upd}, ${Math.max(0, Math.floor(days))} day(s) before the scan (${own ? "from the report" : "from --trivy-version-report"}); at most ${dbDays} required`);
+      }
     }
     return out.results;
   },

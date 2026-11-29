@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { cccHistory, lockSeconds, macos, pendingUpdates, plistBool, runMacos, timeMachine, type MacExec, type Run } from "../src/sources/macos.ts";
-import { NOW, ok, SU_NONE, SU_SOME, tmPlist, CCC, DISK, BZ, plist, PMSET_CUSTOM, fake } from "./fixtures/local/macos.ts";
+import { NOW, ok, SU_NONE, SU_SOME, tmPlist, CCC, DISK, BZ, plist, PMSET_CUSTOM, MOUNT_CONTROLS, fake } from "./fixtures/local/macos.ts";
 
 const byCheck = (rs: Awaited<ReturnType<typeof runMacos>>) => Object.fromEntries(rs.map((r) => [r.check.replace("macos.", ""), r]));
 const O = { lockSeconds: 900, xprotectDays: 14, backupDays: 7 };
@@ -31,6 +31,7 @@ test("each check fails on the setting it reads (outputs from a real Mac)", async
     "/usr/bin/defaults -currentHost read com.apple.screensaver idleTime": { code: 1, stdout: "", stderr: "does not exist" },
     "/usr/bin/defaults export /Library/Preferences/com.apple.loginwindow -": ok(plist({}).replace("</dict>", "<key>autoLoginUser</key><string>anna</string></dict>")),
     "/usr/bin/defaults export /Library/Preferences/com.apple.TimeMachine -": ok(tmPlist("NotEncrypted", "2026-09-01T00:00:00Z")),
+    "/usr/bin/profiles status -type enrollment": ok("Enrolled via DEP: No\nMDM enrollment: No\n"),
   }).exec, O, new Date("2026-10-18T20:00:00Z")));
   for (const [c, r] of Object.entries(rs)) assert.equal(r.result, "fail", `${c}: ${r.detail}`);
   assert.equal(rs.os_updates_installed.detail, "2 update(s) waiting to install: Safari 27.0; macOS Tahoe 26.7.1; a newer macOS is offered, not judged: macOS 27.0.1");
@@ -111,4 +112,34 @@ test("parsers", () => {
 test("off macOS, every check is skipped", { skip: process.platform === "darwin" && "runs real commands on a Mac" }, async () => {
   const rs = await macos.run({ opts: {}, env: {}, clients: {}, now: NOW, warn: () => {} });
   assert.ok(rs.length === macos.emits.length && rs.every((r) => r.result === "skipped"));
+});
+
+test("empty or unexpected command output is skipped, never read as a pass (W4-05)", async () => {
+  const rs = byCheck(await runMacos(fake({
+    "/usr/bin/sw_vers -productVersion": ok("\n"),
+    "/usr/bin/defaults export /Library/Preferences/com.apple.SoftwareUpdate -": ok(""),
+    "/usr/bin/defaults export /Library/Preferences/com.apple.loginwindow -": ok(""),
+  }).exec, O, NOW));
+  assert.equal(rs.automatic_updates.result, "skipped");
+  assert.match(rs.automatic_updates.detail, /no property list/);
+  assert.equal(rs.auto_login_off.result, "skipped");
+  assert.match(rs.auto_login_off.detail, /no property list/);
+  assert.ok(!rs.disk_encryption.resource.includes("macOS"), "an empty sw_vers names no version");
+  const failed = byCheck(await runMacos(fake({
+    "/usr/bin/sw_vers -productVersion": ok("Version introuvable\n"),
+    "/usr/bin/defaults export /Library/Preferences/com.apple.loginwindow -": { code: 1, stdout: "", stderr: "Domain does not exist" },
+  }).exec, O, NOW));
+  assert.equal(failed.auto_login_off.result, "skipped");
+  assert.match(failed.auto_login_off.detail, /answered exit 1/);
+  assert.equal(failed.disk_encryption.resource, "mac serial JCF17L6NN4");
+});
+
+test("removable media: managed but no visible restriction is skipped, never failed (a declaration needs root to read)", async () => {
+  const quiet = byCheck(await runMacos(fake({ "/usr/bin/defaults export /Library/Managed Preferences/com.apple.systemuiserver -": { code: 1, stdout: "", stderr: "Domain does not exist" } }).exec, O, NOW));
+  assert.equal(quiet.removable_media_restricted.result, "skipped");
+  assert.match(quiet.removable_media_restricted.detail, /cannot be read without root/);
+  const allowed = byCheck(await runMacos(fake({ "/usr/bin/defaults export /Library/Managed Preferences/com.apple.systemuiserver -": ok(MOUNT_CONTROLS(["authenticate"])) }).exec, O, NOW));
+  assert.equal(allowed.removable_media_restricted.result, "skipped");
+  const readOnly = byCheck(await runMacos(fake({ "/usr/bin/defaults export /Library/Managed Preferences/com.apple.systemuiserver -": ok(MOUNT_CONTROLS(["read-only"])) }).exec, O, NOW));
+  assert.equal(readOnly.removable_media_restricted.result, "pass");
 });

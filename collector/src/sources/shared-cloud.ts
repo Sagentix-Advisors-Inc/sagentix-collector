@@ -2,17 +2,14 @@
 // throttling, a result builder, and a scrubber that keeps secret values out of every detail.
 
 import type { OptionValue, Outcome, Result } from "../types.ts";
-import { TRANSIENT_RETRIES, TRANSIENT_STATUS, announceRetry, redact } from "./readonly_http.ts";
+import { TRANSIENT_RETRIES, TRANSIENT_STATUS, announceRetry, optList, redact } from "./readonly_http.ts";
 
-export type Obj = Record<string, unknown>;
-export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
-export const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+// One definition each, in readonly_http.ts (W4-05); re-exported so the cloud sources keep importing from here.
+export { arr, isObj, optStr, str, type Obj } from "./readonly_http.ts";
 export const j = (v: unknown): string => JSON.stringify(v);
 
 /** A repeatable or comma-separated option as a list of non-empty strings. */
-export const list = (v: OptionValue): string[] =>
-  (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
+export const list = (v: OptionValue): string[] => optList(v);
 
 export const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -28,6 +25,10 @@ export interface RetryOptions {
   sleep?: (ms: number) => Promise<void>;
   /** True when this reply means "slow down" (default: 429 or 503). */
   throttled?: (r: HttpReply) => boolean;
+  /** Retries after a 502, 503, 504 or a network failure, within the attempts (default TRANSIENT_RETRIES). */
+  transient?: number;
+  /** The jitter's source of randomness (default Math.random); a computed backoff is spread, a Retry-After is not. */
+  random?: () => number;
 }
 
 /** Retry-After as seconds or an HTTP date, in ms; undefined when absent or unreadable. */
@@ -49,15 +50,19 @@ export async function withRetry(send: () => Promise<HttpReply>, o: RetryOptions 
   const attempts = o.attempts ?? 5, base = o.baseMs ?? 500, max = o.maxMs ?? 20_000;
   const sleep = o.sleep ?? realSleep;
   const throttled = o.throttled ?? ((r: HttpReply) => r.status === 429 || r.status === 503);
+  const transientMax = o.transient ?? TRANSIENT_RETRIES, random = o.random ?? Math.random;
   let last: HttpReply = { status: 0, headers: {}, body: "" };
   let transient = 0;
   for (let i = 0; i < attempts; i++) {
     let thrown = false;
     try { last = await send(); } catch (e) { last = { status: 0, headers: {}, body: `request failed: ${String(e)}` }; thrown = true; }
-    const again = throttled(last) || ((thrown || TRANSIENT_STATUS.has(last.status)) && transient++ < TRANSIENT_RETRIES);
+    const again = throttled(last) || ((thrown || TRANSIENT_STATUS.has(last.status)) && transient++ < transientMax);
     if (!again) return last;
     if (i < attempts - 1) {
-      const wait = Math.min(max, retryAfterMs(last.headers) ?? base * 2 ** i);
+      // Retry-After is the server's own answer and is kept; a computed step gets equal jitter (see retryDelayMs).
+      const step = Math.min(max, base * 2 ** i);
+      const given = retryAfterMs(last.headers);
+      const wait = given !== undefined ? Math.min(max, given) : Math.round(step / 2 + Math.min(Math.max(Number(random()) || 0, 0), 0.999999) * (step / 2));
       announceRetry(last.status, wait, i + 1);
       await sleep(wait);
     }

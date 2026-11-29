@@ -7,6 +7,9 @@
 #   dependencies  npm audit of the shipped dependencies, and npm's registry signatures and provenance
 #   trivy         known vulnerabilities in the lockfile, secrets, and Dockerfile misconfigurations
 #   codeql        static analysis of collector/src (security-extended queries)
+#   workflows     actionlint over the collector's workflows, and every `uses:` pinned to a full commit SHA with a
+#                 version comment under a read-only top-level token (collector/scripts/check-workflow-pins.mjs),
+#                 and a dry run of the public-mirror sync (allowlist copy plus its leak checks, W4-03)
 #
 # Any finding fails the gate: MEDIUM and above for Trivy, moderate and above for npm audit, any CodeQL result
 # not listed with a reason in collector/security/accepted-findings.json.
@@ -22,11 +25,14 @@ on:
       - "apps/sos-app/src/data/fedramp_rules.json"
       - ".github/workflows/collector-security.yml"
       - ".github/workflows/collector-release.yml"
+      - ".github/workflows/collector-qa.yml"
   pull_request:
     paths:
       - "collector/**"
       - "apps/sos-app/src/data/checks/**"
       - ".github/workflows/collector-security.yml"
+      - ".github/workflows/collector-release.yml"
+      - ".github/workflows/collector-qa.yml"
   schedule:
     - cron: "17 7 * * 1"   # Mondays 07:17 UTC
   workflow_dispatch: {}
@@ -117,3 +123,37 @@ jobs:
           for r in new: print("::error::" + r)
           sys.exit(1 if new else 0)
           PY
+
+  workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      # rhysd/actionlint release asset actionlint_<v>_linux_amd64.tar.gz and its line in actionlint_<v>_checksums.txt.
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+      - name: Install actionlint (checksum checked)
+        run: |
+          f="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$f"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" actionlint
+      # The hosted image ships shellcheck, so actionlint also checks each run: script.
+      - name: actionlint
+        run: |
+          files=(.github/workflows/collector-*.yml)
+          # The mirror's ci.yml sits at its root; in the private tree it is under collector/public-repo.
+          if [ -d collector/public-repo ]; then files+=(collector/public-repo/.github/workflows/ci.yml); elif [ -f .github/workflows/ci.yml ]; then files+=(.github/workflows/ci.yml); fi
+          "$RUNNER_TEMP/actionlint" -color "${files[@]}"
+      - name: Every action pinned to a commit SHA, read-only top-level token
+        run: node collector/scripts/check-workflow-pins.mjs
+      # W4-03 (2026-11-26): what the mirror would receive, built from the allowlist and checked for mapping keys,
+      # paths into the private infrastructure folder, policies and private names. The mirror has nothing to sync, so it skips there.
+      - name: Public mirror dry run (allowlist only, nothing private)
+        run: |
+          if [ -d collector/public-repo ]; then bash collector/scripts/sync-public-repo.sh --dry-run "$RUNNER_TEMP/mirror-dry"
+          else echo "the public mirror itself: nothing to sync"; fi

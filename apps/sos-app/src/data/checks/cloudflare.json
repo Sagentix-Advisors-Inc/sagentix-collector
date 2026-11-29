@@ -14,7 +14,8 @@
   "Access: Apps and Policies Read",
   "Access: Organizations, Identity Providers, and Groups Read",
   "Zero Trust Read",
-  "Workers R2 Storage Read"
+  "Workers R2 Storage Read",
+  "Cloudflare Tunnel Read"
  ],
  "checks": [
   {
@@ -195,6 +196,18 @@
    "id": "cloudflare.gateway_antivirus",
    "title": "Gateway scans downloads for malware, with TLS decryption on",
    "scope": "The account's Zero Trust configuration (GET /accounts/{id}/gateway/configuration, read 2026-10-26): settings.antivirus.enabled_download_phase and settings.tls_decrypt.enabled must both be true, since Gateway cannot scan HTTPS files it does not decrypt (developers.cloudflare.com/cloudflare-one/traffic-policies/http-policies/tls-decryption/, last updated 2026-10-15). Upload scanning and fail_closed are reported. Only traffic sent through Gateway is scanned; Do Not Scan and Do Not Inspect policies, and whether devices send their traffic, are not judged. Needs Zero Trust Read [unconfirmed: the OpenAPI names no token group for this endpoint].",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.usage_notification",
+   "title": "A usage-based billing or budget notification is enabled",
+   "scope": "Account notification policies of type billing_usage_alert or billing_budget_alert; skipped where Cloudflare does not offer them (most Enterprise contracts).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.tunnels_behind_access",
+   "title": "Every public hostname of a Cloudflare Tunnel is behind Cloudflare Access",
+   "scope": "Remotely managed tunnels: each ingress hostname requires Access at the tunnel or matches an Access application's domain; locally managed tunnels are skipped. Needs Cloudflare Tunnel Read.",
    "evidenceType": "Configuration"
   }
  ]

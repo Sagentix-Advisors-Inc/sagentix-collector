@@ -69,6 +69,8 @@ export class ConfigError extends Error { override name = "ConfigError"; }
 export class SchemaError extends Error { override name = "SchemaError"; }
 
 export const MAX_FRAMES = 8;
+/** sos-app's cap on a diagnostic's hint (apps/sos-app/src/collector/report.ts MAX_HINT). */
+export const MAX_HINT = 400;
 const PACKAGE_DIR = dirname(dirname(fileURLToPath(import.meta.url)));
 
 /** The stack's frames that are this package's own code, as file:line:function, innermost first. Never the message. */
@@ -167,11 +169,17 @@ export function codeForError(e: unknown): Code {
 }
 
 /** Our words for what to do. `permission` is the doctor's exact grant for the endpoint, when it knows it. */
-export function hintFor(code: Code, source: string, o: { permission?: string; status?: number } = {}): string {
+export function hintFor(code: Code, source: string, o: { permission?: string; status?: number; remedy?: string } = {}): string {
   const doctor = `then run \`collector doctor --config <file> --source ${source}\` to confirm`;
   switch (code) {
     case "AUTH_REFUSED": return `The ${source} credential was refused (expired, revoked, or for another tenant): renew it in the vault or the environment, ${doctor}.`;
-    case "PERMISSION_MISSING": return o.permission ? `Grant ${o.permission}, ${doctor}.` : `A permission is missing for ${source}: run \`collector doctor --config <file> --source ${source}\` to see which one.`;
+    case "PERMISSION_MISSING": {
+      if (!o.permission) return `A permission is missing for ${source}: run \`collector doctor --config <file> --source ${source}\` to see which one.`;
+      const base = `Grant ${o.permission}, ${doctor}.`, cmd = o.remedy ? `${base} The command: ${o.remedy}` : base;
+      // sos-app keeps MAX_HINT characters of a hint (apps/sos-app/src/collector/report.ts): a cut command would mislead, so a
+      // command that does not fit is left to the doctor, which prints it whole.
+      return cmd.length <= MAX_HINT ? cmd : base;
+    }
     case "LICENSE_REQUIRED": return `${source} refused the call because the account lacks the licence or plan the feature needs; no permission will fix it. Buy the licence, or leave the check skipped (it counts neither way), ${doctor}.`;
     case "FEATURE_NOT_ENABLED": return `${source} refused the call because the feature is turned off (or not available on this plan); turn it on in ${source}, or leave the check skipped (it counts neither way), ${doctor}.`;
     case "CONFIG_INVALID": return `The ${source} connector is not set up completely (a credential, option or file is missing or wrong): fix it in Connect your environment, ${doctor}.`;
@@ -187,7 +195,12 @@ export function hintFor(code: Code, source: string, o: { permission?: string; st
 
 /** Looks up the doctor's permission for an endpoint; set by doctor.ts so this file does not import every source. */
 let permissionLookup: (source: string, path: string) => string | undefined = () => undefined;
-export function setPermissionLookup(f: (source: string, path: string) => string | undefined): void { permissionLookup = f; }
+/** The command that grants a permission (src/remedy.ts), with placeholders: a diagnostic never carries the customer's IDs. */
+let remedyLookup: (source: string, permission: string) => string | undefined = () => undefined;
+export function setPermissionLookup(f: (source: string, path: string) => string | undefined, r?: (source: string, permission: string) => string | undefined): void {
+  permissionLookup = f;
+  if (r) remedyLookup = r;
+}
 
 /**
  * The diagnostic for one fault: a thrown error, an HTTP answer, or both. The status decides when there is one;
@@ -203,9 +216,10 @@ export function classify(error: unknown, call: CallInfo = {}): Diagnostic {
   else if (status !== undefined && (status === 0 || status >= 400)) code = codeForRefusal(status, call.message) ?? codeForStatus(status, timedOut);
   else code = error === undefined || error === null ? "INTERNAL" : codeForError(error);
   const endpoint = endpointOf(call.method, call.url);
-  let permission: string | undefined;
+  let permission: string | undefined, remedy: string | undefined;
   if (code === "PERMISSION_MISSING" && call.url) {
     try { permission = permissionLookup(source, new URL(call.url).pathname); } catch { /* no URL */ }
+    if (permission) remedy = remedyLookup(source, permission);
   }
   return {
     code, owner: OWNER[code], source,
@@ -213,7 +227,7 @@ export function classify(error: unknown, call: CallInfo = {}): Diagnostic {
     ...(status !== undefined && status > 0 ? { httpStatus: status } : {}),
     ...(endpoint ? { endpoint } : {}),
     ...(call.providerDoc && /^https:\/\/[^\s]{1,300}$/.test(call.providerDoc) ? { providerDoc: call.providerDoc } : {}),
-    hint: hintFor(code, source, { permission, status }),
+    hint: hintFor(code, source, { permission, status, remedy }),
     frames: error instanceof Error ? collectorFrames(error.stack) : [],
   };
 }

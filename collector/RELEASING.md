@@ -1,6 +1,6 @@
 # Releasing the collector
 
-`.github/workflows/collector-release.yml` runs by hand only (Actions → collector-release → Run workflow). Until the steps below are done it publishes nothing: the npm job stops at `npm publish --dry-run`, and the runner job builds the image without pushing it. Both still leave the tarball, its CycloneDX SBOM and `SHA256SUMS` as a workflow artifact, kept 400 days.
+`.github/workflows/collector-release.yml` runs by hand only (Actions → collector-release → Run workflow). Until the steps below are done it publishes nothing: the npm job stops at `npm publish --dry-run`, and the runner job builds the image without pushing it. Both still leave the tarball, its CycloneDX software bill of materials (SBOM) and `SHA256SUMS` as a workflow artifact, kept 400 days; a real publish from the mirror adds a Sigstore bundle (`*.sigstore.json`) for each of those three files.
 
 Releases come from the public mirror `Sagentix-Advisors-Inc/sagentix-collector`, because npm refuses provenance for a package built from a private repository, and GitHub artifact attestations in a private repository need GitHub Enterprise Cloud. Sagentix decided on 2026-10-17: public mirror, Apache License 2.0 (`LICENSE`, `NOTICE`), npm scope `@sagentix-inc` (the name `sagentix` was taken on npm).
 
@@ -21,14 +21,15 @@ Every change to the collector is scanned, and nothing ships without a pass (Sage
 | `dependencies` | `npm audit`: a moderate or worse advisory in a shipped dependency, a high one in a build tool; `npm audit signatures`: a package whose registry signature or provenance does not verify |
 | `trivy` | a MEDIUM or worse known vulnerability in the lockfile, a secret in the code, a MEDIUM or worse Dockerfile misconfiguration |
 | `codeql` | any CodeQL `security-extended` result in `collector/src` or `collector/scripts`, unless `collector/security/accepted-findings.json` lists its rule and file with a reason |
+| `workflows` | an actionlint error in a collector workflow (with shellcheck over each `run:` script), a `uses:` not pinned to a full 40-character commit SHA with a `# vX.Y.Z` comment, or a top-level `permissions:` that grants a write scope (`scripts/check-workflow-pins.mjs`, since 2026-11-26) |
 
-Beside the gate, `.github/workflows/collector-qa.yml` (2026-11-07) runs on the same pushes: the typecheck, every suite with coverage floors (`npm run coverage`: 98% of lines, 82% of branches, 94% of functions, never lowered), the end-to-end run of every source against recorded replies with its golden results, `collector doctor` and a `--dry-run` as processes, and the timing of a full dry run in the job summary. `collector-release.yml` calls it as its `qa` job, and the npm and runner jobs need both `security` and `qa`: no release without a green QA run on that commit. The mirror gets it with the other two workflows.
+Beside the gate, `.github/workflows/collector-qa.yml` (2026-11-07) runs on the same pushes: the typecheck, every suite with coverage floors (`npm run coverage`: 98% of lines, 90% of branches since W4-05 (82% before), 94% of functions, never lowered), the end-to-end run of every source against recorded replies with its golden results, `collector doctor` and a `--dry-run` as processes, and the timing of a full dry run in the job summary. `collector-release.yml` calls it as its `qa` job, and the npm and runner jobs need both `security` and `qa`: no release without a green QA run on that commit. The mirror gets it with the other two workflows.
 
 `collector-release.yml` calls the gate first and its jobs `need` it; the runner job also scans the built image with Trivy before it can push. `collector/scripts/sync-public-repo.sh` refuses uncommitted collector changes and any commit the gate has not passed on GitHub.
 
 ## The mirror
 
-The mirror holds `collector/`, the check catalogues without Sagentix's control mappings (`scripts/public-catalogue.mjs`), `apps/sos-app/src/data/fedramp_rules.json`, the release and security workflows, and the root files in `collector/public-repo/` (README, SECURITY.md, CI). The collector's READMEs go through `scripts/public-docs.mjs`, which drops the mapping columns and paragraphs. The OPA policies (`iac/policy/cloudflare/`) stay private; without them the `--tofu-state` checks report `skipped`. The npm package and the runner image carry the same cut-down catalogues and no policies. The paths match the private tree, since the collector finds its data by relative path. To refresh it, from the private repository's root:
+The mirror holds the collector files on the allowlist in `scripts/sync-public-repo.sh` (`ALLOW`; since W4-03, 2026-11-26, nothing else is copied, so a new private folder stays private by default), the check catalogues without Sagentix's control mappings (`scripts/public-catalogue.mjs`), `apps/sos-app/src/data/fedramp_rules.json`, the release and security workflows, and the root files in `collector/public-repo/` (README, SECURITY.md, CI). The collector's READMEs go through `scripts/public-docs.mjs`, which drops the mapping columns and paragraphs. The OPA policies stay private; without `--policy <dir>` or a local `./opa-policies` the `--tofu-state` checks report `skipped`. In the private tree `collector/opa-policies` is a symbolic link to the policies, so `npm test` runs them; the sync copies only an allowlist, which leaves that link out. The npm package and the runner image carry the same cut-down catalogues and no policies. The paths match the private tree, since the collector finds its data by relative path. To refresh it, from the private repository's root:
 
 ```bash
 git clone https://github.com/Sagentix-Advisors-Inc/sagentix-collector.git /tmp/sagentix-collector
@@ -41,7 +42,7 @@ The script refuses to finish if the gate has not passed, or if it finds a contro
 ## npm trusted publishing
 
 1. Create the npm organization `sagentix-inc` (done 2026-10-17) and turn on two-factor authentication for publishing.
-2. Publish the first version by hand, because a trusted publisher is attached to an existing package [Unverified: npm's behaviour for a package that does not exist yet was not tested]. From a checkout of the release repository: `cd collector && npm ci && node scripts/stage-package.mjs && cd build && npm publish --access public --provenance=false` (npm signs provenance only from CI, so the package's `publishConfig.provenance` must be switched off for this one). Done 2026-10-27 for 0.2.0, from npm's web sign-in in a real terminal: a command without one hides the two-factor link and fails with EOTP.
+2. Publish the first version by hand, because a trusted publisher is attached to an existing package [Unverified: npm's behaviour for a package that does not exist yet was not tested]. From a checkout of the release repository: `cd collector && npm ci && node scripts/stage-package.mjs && cd build && npm publish --access public --provenance=false` (npm signs provenance only from CI; since 2026-11-26 `scripts/publish-config.mjs` stages `provenance: false` outside a GitHub Actions run from the public mirror, and the flag stays as a guard). Done 2026-10-27 for 0.2.0, from npm's web sign-in in a real terminal: a command without one hides the two-factor link and fails with EOTP.
 3. On npmjs.com, package settings → Trusted publishing → GitHub Actions: the owner and repository of the release repo, workflow file `collector-release.yml`, environment `npm`. Done 2026-10-27 on the website, with the permission "npm stage publish"; `npm trust github` answered 400 twice for a well-formed request. npm marks the entry "Pending validation" until the workflow publishes once, within 48 hours.
 4. In that package's settings, set "Require two-factor authentication and disallow tokens", so only the workflow can publish.
 5. In the release repository: Settings → Environments → `npm`, add a Sagentix maintainer as required reviewer; Settings → Variables → `NPM_TRUSTED_PUBLISHER` = `configured`.
@@ -65,6 +66,45 @@ Each release: tick `post_channel`, and put in `fixes` the error signature ids th
 
 ## Runner image on GHCR
 
-Run the workflow with `push_image` ticked. It builds `collector/runner/Dockerfile` for `linux/amd64` only (on arm64 the Prowler install needs a compiler the slim base lacks; `runner/README.md`, Build) and pushes `ghcr.io/<owner>/sagentix-collector-runner:<version>` and `:sha-<commit>`. BuildKit attaches SLSA provenance (`mode=max`) and an SBOM to the image index in every case; check them with `docker buildx imagetools inspect ghcr.io/<owner>/sagentix-collector-runner:<version> --format '{{json .Provenance}}'`. The GitHub attestation step (`actions/attest-build-provenance`) runs only from a public repository; verify it with `gh attestation verify oci://ghcr.io/<owner>/sagentix-collector-runner:<version> --owner <owner>`.
+Run the workflow with `push_image` ticked. It builds `collector/runner/Dockerfile` for `linux/amd64` only; the Dockerfile has built for linux/arm64 too since 2026-11-26, and a two-platform push waits until the arm64 build is timed on a hosted runner and scanned (`runner/README.md`, Build) and pushes `ghcr.io/<owner>/sagentix-collector-runner:<version>` and `:sha-<commit>`. BuildKit attaches Supply-chain Levels for Software Artifacts (SLSA) Provenance v1 (`mode=max,version=v1`, since 2026-11-26; v0.2 before) and an SBOM to the image index in every case; check them with `docker buildx imagetools inspect ghcr.io/<owner>/sagentix-collector-runner:<version> --format '{{json .Provenance}}'`. Trivy also writes a CycloneDX 1.6 SBOM of the image that passed the scan; the job fails on any other spec version and keeps the file 400 days as the artifact `collector-runner-sbom`. From a public repository only, the job then adds GitHub's build provenance and SBOM attestations (`actions/attest-build-provenance`, `actions/attest`), signs the pushed `@sha256:` digest with keyless cosign and attaches the SBOM as a signed `cyclonedx` attestation. The next section shows how to check each one.
 
 A package pushed from a private repository is private on GHCR. Make it public under the package's settings if customers pull it without a token.
+
+## Verifying a release (customers and auditors)
+
+Since 2026-11-26 each release from the public mirror carries four checks, all keyless: Sigstore signs with a short-lived certificate tied to the workflow's OpenID Connect (OIDC) identity, and records it in the public transparency log, Rekor. No Sagentix key is needed to verify. The identity is always the release workflow on the mirror's `main` branch:
+
+```sh
+ID='https://github.com/Sagentix-Advisors-Inc/sagentix-collector/.github/workflows/collector-release.yml@refs/heads/main'
+ISSUER='https://token.actions.githubusercontent.com'
+```
+
+**The npm package.** npm checks the registry signature and the provenance statement of everything installed in a project:
+
+```sh
+npm install @sagentix-inc/evidence-collector@<version>
+npm audit signatures        # "verified registry signatures" and "verified attestations" for the package
+```
+
+npm's package page shows the same provenance, linked to the workflow run. The tarball, its SBOM and `SHA256SUMS` from the release artifact each carry a Sigstore bundle; with cosign 3.x:
+
+```sh
+cosign verify-blob --bundle sagentix-inc-evidence-collector-<version>.tgz.sigstore.json \
+  --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" sagentix-inc-evidence-collector-<version>.tgz
+gh attestation verify sagentix-inc-evidence-collector-<version>.tgz --owner Sagentix-Advisors-Inc   # SLSA v1 provenance
+```
+
+**The runner image.** Verify by digest, never by tag — a tag can move:
+
+```sh
+IMG=ghcr.io/sagentix-advisors-inc/sagentix-collector-runner@sha256:<digest>
+cosign verify "$IMG" --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER"
+cosign verify-attestation --type cyclonedx "$IMG" --certificate-identity "$ID" --certificate-oidc-issuer "$ISSUER" \
+  | jq -r '.payload' | base64 -d | jq '.predicate.metadata.component.name, (.predicate.components | length)'
+gh attestation verify "oci://$IMG" --owner Sagentix-Advisors-Inc
+```
+
+A command that prints an error, or a certificate identity other than `$ID`, means the file or image did not come from this workflow: do not run it, and write to the address in the mirror's `SECURITY.md`.
+
+The sos-app channel stays signed separately: the `channel` job signs the release target with the Ed25519 release key pinned in `src/release_keys.ts` (`scripts/post-release-target.mjs`), and a collector takes an update only when that signature checks. Sigstore proves where a file was built; the Ed25519 signature proves that Sagentix chose that build for the channel.
+

@@ -1,10 +1,12 @@
 # Collector release, BY HAND ONLY (Sagentix, 2026-10-15). Three jobs, each switched on separately:
 #
-#   npm      tests, builds the package (collector/scripts/stage-package.mjs), writes a CycloneDX SBOM, then
+#   npm      tests, builds the package (collector/scripts/stage-package.mjs), writes a CycloneDX 1.6 SBOM, signs the
+#            tarball and the SBOM with keyless Sigstore cosign and attests both (SLSA v1.0 provenance, SBOM), then
 #            `npm stage publish --provenance` through npm trusted publishing (OIDC; no npm token is stored); the
 #            version goes live only when a maintainer approves it with 2FA (`npm stage approve`, collector/RELEASING.md).
-#   runner   builds collector/runner/Dockerfile for linux/amd64 and pushes it to GHCR with
-#            BuildKit's SLSA provenance (mode=max) and SBOM attached, plus a GitHub build attestation.
+#   runner   builds collector/runner/Dockerfile for linux/amd64, scans it, writes its CycloneDX 1.6 SBOM with Trivy, and
+#            pushes it to GHCR with BuildKit's SLSA v1 provenance (mode=max) and SBOM attached; then cosign signs the
+#            pushed @sha256 digest and attaches the SBOM as a signed attestation, beside GitHub's build attestation.
 #   channel  (post_channel) signs the release target with the `release` environment's key and posts it to sos-app,
 #            which makes it the candidate for its canary organizations (the job's own comment, below).
 #
@@ -14,7 +16,12 @@
 #   - npm: the repository variable NPM_TRUSTED_PUBLISHER must be "configured" and the input publish=true;
 #     otherwise the job stops after `npm publish --dry-run`.
 #   - GitHub attestations and npm provenance both refuse a PRIVATE repository on this plan; the job checks
-#     the repository's visibility and says so rather than failing half-way.
+#     the repository's visibility and says so rather than failing half-way. The cosign steps run only from the
+#     public mirror too: keyless signing writes the workflow's identity (repository name, workflow path, ref) into
+#     Sigstore's public transparency log, Rekor, and the private tree's name must not appear there.
+#
+# Every `uses:` is pinned to a full commit SHA with its version comment, and the top-level token is read-only;
+# collector/scripts/check-workflow-pins.mjs checks both (collector/test/workflow_pins.test.ts runs it).
 #   - runner: the input push_image=true; otherwise the image is built and checked, not pushed.
 name: collector-release
 
@@ -67,7 +74,8 @@ jobs:
     environment: npm   # a maintainer may add a required reviewer to this environment (Settings -> Environments)
     permissions:
       contents: read
-      id-token: write   # npm trusted publishing and provenance: GitHub's OIDC token, no stored npm token
+      id-token: write   # npm trusted publishing and provenance, cosign keyless signing: GitHub's OIDC token, no stored key
+      attestations: write   # actions/attest: SLSA provenance and SBOM attestations of the tarball (public repository only)
     defaults:
       run:
         working-directory: collector
@@ -87,6 +95,8 @@ jobs:
       - name: Build the package
         env:
           PACKAGE_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          # The staged manifest asks for provenance only from the public mirror (collector/scripts/publish-config.mjs).
+          PACKAGE_SOURCE_PUBLIC: ${{ github.event.repository.private == false }}
         run: node scripts/stage-package.mjs
       - name: Smoke test the packed tarball
         run: |
@@ -101,7 +111,52 @@ jobs:
           npx --yes @cyclonedx/cyclonedx-npm@6.0.1 --omit dev --output-format JSON --spec-version 1.6 \
             --output-reproducible --validate --output-file "$RUNNER_TEMP/collector-npm.cdx.json"
           rm -rf node_modules package-lock.json
+          test "$(jq -r .specVersion "$RUNNER_TEMP/collector-npm.cdx.json")" = "1.6"
           sha256sum "$RUNNER_TEMP/collector-npm.cdx.json" "$RUNNER_TEMP"/*.tgz | tee "$RUNNER_TEMP/SHA256SUMS"
+      # Signing and attesting run only for a real publish from the public mirror (the header says why).
+      - name: Is this a signed release?
+        id: mode
+        env:
+          WANT: ${{ inputs.publish }}
+          CONFIGURED: ${{ vars.NPM_TRUSTED_PUBLISHER }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          if [ "$WANT" = "true" ] && [ "$CONFIGURED" = "configured" ] && [ "$PRIVATE_REPO" = "false" ]; then
+            echo "sign=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sign=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No cosign signature or attestation: not a publish from the public mirror (publish=$WANT, private=$PRIVATE_REPO)."
+          fi
+      # cosign 3.1.4 through cosign-installer 4.1.3, which checks the release's integrity before installing it
+      # [sigstore/cosign-installer README at v4.1.3, fetched 2026-11-26].
+      - if: steps.mode.outputs.sign == 'true'
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: "v3.1.4"
+      # Keyless blob signing: `cosign sign-blob <file> --bundle <file>.sigstore.json --yes`, verified with
+      # `cosign verify-blob --bundle ... --certificate-identity ... --certificate-oidc-issuer ...`
+      # [sigstore/cosign README at v3.1.4, "Sign a blob", fetched 2026-11-26]. The bundle carries the certificate,
+      # the signature and the Rekor inclusion proof, so a customer verifies offline.
+      - name: Sign the tarball and the SBOM (cosign, keyless)
+        if: steps.mode.outputs.sign == 'true'
+        run: |
+          for f in "$RUNNER_TEMP"/*.tgz "$RUNNER_TEMP/collector-npm.cdx.json" "$RUNNER_TEMP/SHA256SUMS"; do
+            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
+          done
+      # SLSA v1.0 build provenance (predicate https://slsa.dev/provenance/v1) of the tarball, signed through Sigstore and
+      # stored by GitHub's attestations API; an SBOM attestation binds the CycloneDX file to the same digest
+      # [actions/attest action.yml at v4.2.2: subject-path, sbom-path; fetched 2026-11-26].
+      - name: SLSA build provenance of the tarball
+        if: steps.mode.outputs.sign == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/*.tgz
+      - name: SBOM attestation of the tarball
+        if: steps.mode.outputs.sign == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/*.tgz
+          sbom-path: ${{ runner.temp }}/collector-npm.cdx.json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: collector-npm-release
@@ -109,6 +164,7 @@ jobs:
             ${{ runner.temp }}/*.tgz
             ${{ runner.temp }}/collector-npm.cdx.json
             ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/*.sigstore.json
           retention-days: 400
       - name: Publish (or dry run)
         working-directory: collector/build
@@ -144,7 +200,7 @@ jobs:
     permissions:
       contents: read
       packages: write        # push to ghcr.io/<owner>/sagentix-collector-runner (only with push_image)
-      id-token: write        # GitHub build attestation (Sigstore)
+      id-token: write        # GitHub build attestation and cosign keyless signing (Sigstore, OIDC)
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -203,19 +259,33 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: runner-image-scan, path: "${{ runner.temp }}/scan.json", retention-days: 14 }
+      # The image's CycloneDX SBOM, written by the same Trivy from the image that passed the scan. "--format cyclonedx"
+      # lists the packages and skips the vulnerability scan [Trivy docs, "SBOM", CycloneDX; fetched 2026-11-26:
+      # https://trivy.dev/latest/docs/supply-chain/sbom/]. The push below reuses this build's layers from the cache.
+      - name: CycloneDX SBOM of the image (Trivy)
+        run: |
+          "$RUNNER_TEMP/trivy" image --format cyclonedx --output "$RUNNER_TEMP/collector-runner.cdx.json" sagentix-collector-runner:scan
+          v="$(jq -r .specVersion "$RUNNER_TEMP/collector-runner.cdx.json")"
+          [ "$v" = "1.6" ] || { echo "::error::Trivy wrote CycloneDX $v, the release needs 1.6"; exit 1; }
+          echo "components: $(jq '.components | length' "$RUNNER_TEMP/collector-runner.cdx.json")"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: { name: collector-runner-sbom, path: "${{ runner.temp }}/collector-runner.cdx.json", retention-days: 400 }
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: collector/runner/Dockerfile
-          # amd64 only: on arm64, pip must compile Prowler 5.45.0's zstd dependency (no aarch64 wheel for
-          # Python 3.13) and the slim base has no compiler (collector/runner/README.md, Build).
+          # amd64 only for now. The Dockerfile builds linux/arm64 too since 2026-11-26 (its python stage compiles zstd,
+          # which has no aarch64 wheel for Python 3.13); publishing both waits until an arm64 build is timed on a
+          # hosted runner and the scan step covers it.
           platforms: linux/amd64
           build-args: COLLECTOR_COMMIT=${{ github.sha }}
           cache-from: type=gha,scope=collector-runner
           push: ${{ inputs.push_image }}
           tags: ${{ steps.meta.outputs.tags }}
-          provenance: mode=max
+          # SLSA Provenance v1 instead of BuildKit's default v0.2 [Docker Docs, "SLSA provenance attestations", Version;
+          # fetched 2026-11-26: https://docs.docker.com/build/metadata/attestations/slsa-provenance/#version].
+          provenance: mode=max,version=v1
           sbom: true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -228,6 +298,31 @@ jobs:
           subject-name: ${{ steps.meta.outputs.image }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+      - name: GitHub SBOM attestation
+        if: inputs.push_image && github.event.repository.private == false
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.meta.outputs.image }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/collector-runner.cdx.json
+          push-to-registry: true
+      # cosign signs the digest, never a tag: `cosign sign --yes <image>@sha256:...` keyless, and `cosign attest --type
+      # cyclonedx --predicate <sbom>` for the SBOM; customers check them with `cosign verify` and `cosign verify-attestation`
+      # [sigstore/cosign README at v3.1.4, Quick start and In-Toto Attestations; fetched 2026-11-26]. Public mirror only:
+      # the Rekor entry names the repository (the header).
+      - if: inputs.push_image && github.event.repository.private == false
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: "v3.1.4"
+      - name: Sign the image digest and attach the SBOM (cosign, keyless)
+        if: inputs.push_image && github.event.repository.private == false
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          case "$DIGEST" in sha256:*) ;; *) echo "::error::no pushed digest to sign"; exit 1;; esac
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign attest --yes --type cyclonedx --predicate "$RUNNER_TEMP/collector-runner.cdx.json" "$IMAGE@$DIGEST"
       - name: Summary
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
@@ -238,8 +333,8 @@ jobs:
             echo "### Runner image"
             echo "tags: ${{ steps.meta.outputs.tags }}"
             echo "digest: ${DIGEST:-not pushed}; pushed: $PUSHED"
-            echo "BuildKit SLSA provenance (mode=max) and SBOM attached to the image index."
-            [ "$PRIVATE_REPO" = "true" ] && echo "GitHub attestation skipped: private repository (needs a public repo or GitHub Enterprise Cloud)."
+            echo "BuildKit SLSA v1 provenance (mode=max) and SBOM attached to the image index; Trivy CycloneDX 1.6 SBOM kept as an artifact."
+            [ "$PRIVATE_REPO" = "true" ] && echo "GitHub attestations and cosign signature skipped: private repository (needs the public mirror)."
             true
           } >> "$GITHUB_STEP_SUMMARY"
 

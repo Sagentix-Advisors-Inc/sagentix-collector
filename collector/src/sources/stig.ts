@@ -18,13 +18,14 @@
 // and file contents.
 
 import { spawn } from "node:child_process";
+import { childEnv, type Allow } from "../child_env.ts";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DEFAULT_CATALOG_DIR, loadCatalog } from "../catalog.ts";
 import type { OptionValue, Outcome, Result, Source } from "../types.ts";
 import { arr, isObj, scrub, str, type Obj } from "./shared-cloud.ts";
-import { paths, posNum, readJsonFile, staleness } from "./report_files.ts";
+import { attestReport, paths, posNum, readJsonFile, staleness } from "./report_files.ts";
 
 /** Profile key -> MITRE profile name, at the versions apps/sos-app/scripts/build_stig_catalog.py pins. */
 export const STIG_PROFILES: Record<string, { name: string; version: string }> = {
@@ -149,8 +150,12 @@ export const resourceFor = (key: string | undefined, label: string) =>
 export interface CincRun { code: number | null; stderr: string }
 export type CincSpawner = (bin: string, args: string[], env: NodeJS.ProcessEnv) => Promise<CincRun>;
 
+/** Cinc Auditor's environment (W4-04): the essentials and proxies of src/child_env.ts and the SSH agent's socket. The
+ *  target password goes on its command line (cincArgs), so no connector secret and not the collector's key reach it. */
+export const CINC_ENV: Allow = { names: ["SSH_AUTH_SOCK"] };
+
 export const spawnCinc: CincSpawner = (bin, args, env) => new Promise((resolve, reject) => {
-  const p = spawn(bin, args, { env, stdio: ["ignore", "ignore", "pipe"] });
+  const p = spawn(bin, args, { env: childEnv(env, CINC_ENV), stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   p.stderr.on("data", (d: Buffer) => { err = (err + d.toString()).slice(-4000); });
   p.on("error", reject);
@@ -184,9 +189,10 @@ export async function runCinc(o: CincOptions): Promise<unknown> {
     }
     const tail = (password ? run.stderr.split(password).join("[redacted]") : run.stderr).trim().split("\n").slice(-5).join(" / ");
     if (run.code === null || !SCAN_RAN.has(run.code)) throw new Error(`${o.bin} exited ${run.code} on ${parseTarget(o.target).label}: ${tail}`);
-    let text: string;
-    try { text = readFileSync(report, "utf8"); } catch { throw new Error(`${o.bin} wrote no report for ${parseTarget(o.target).label}: ${tail}`); }
-    return JSON.parse(text);
+    let buf: Buffer;
+    try { buf = readFileSync(report); } catch { throw new Error(`${o.bin} wrote no report for ${parseTarget(o.target).label}: ${tail}`); }
+    attestReport(report, buf);   // the scan's own report, bound to the push by its SHA-256 (W4-05)
+    return JSON.parse(buf.toString("utf8"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -4,7 +4,7 @@
 // A device is named by the vendor's own id and its hardware serial, never by its hostname, computer
 // name or display name, which often carry the owner's name ("Anna's MacBook Pro").
 
-import { DAY_MS } from "./readonly_http.ts";
+import { DAY_MS, optList } from "./readonly_http.ts";
 
 /** A serial number as sent: letters, digits and dashes only, at most 64 characters. */
 export function cleanSerial(v: unknown): string | undefined {
@@ -60,6 +60,13 @@ export function minOsOption(v: unknown): Map<string, number[]> {
 
 export const showVersion = (v: number[]) => v.join(".");
 
+/** "1.8.0" -> [1, 8, 0]; "v2.0.0-rc1" -> [2, 0, 0]; anything without a leading number -> null (a tool's own version
+ *  string; versionIn reads an OS string). Moved here from scuba.ts (W4-05). */
+export function versionOf(v: string | undefined): number[] | null {
+  const m = v?.trim().match(/^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/);
+  return m ? [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)] : null;
+}
+
 /** Whole days between `when` and `now`, or undefined when `when` is not a date. */
 export function ageDays(when: unknown, now: Date): number | undefined {
   const t = typeof when === "string" ? Date.parse(when) : NaN;
@@ -73,7 +80,7 @@ export const posInt = (v: unknown, dflt: number) => {
 };
 
 /** Values of a repeatable string option. */
-export const many = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
+export const many = optList;
 
 // ── Wipe and retire records (2026-11-07; SOC 2 CC6.5, SP 800-53 mp-6 and sr-12): a device leaving service is wiped or
 // retired by a recorded MDM action that finished. Each source reads its own action log into WipeAction rows.

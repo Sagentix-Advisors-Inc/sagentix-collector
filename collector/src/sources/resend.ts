@@ -1,12 +1,23 @@
-// Resend (transactional email), read-only use of its REST API: the sending domains' authentication and the API
-// keys' age and use. GET only, with RESEND_API_KEY.
+// Resend (transactional email): the sending domains' authentication, and, only with an API key, the API keys' age and
+// use. Two ways, the narrowest first (W4-04, 2026-11-26):
 //
-// Resend has no read-only key. Its API key permissions are full_access ("Can create, delete, get, and update any
-// resource") and sending_access ("Can only send emails"), and a sending_access key cannot list domains or keys
-// (resend.com/docs/api-reference/api-keys/create-api-key, read 2026-11-02). So this source needs a full_access key.
-// The collector itself only ever sends GET (fetchRest refuses anything else and any other origin), but the key could
-// do more in other hands: give it a name of its own (for example "Sagentix collector, read only"), keep it in the
-// Keychain or a secrets vault, and expire it if the machine is lost. The checks below then flag it like any other key.
+//   DNS only (--resend-domain, no key): each sending domain's DKIM record (resend._domainkey.<domain>) and SPF record
+//     on its Return-Path subdomain (send.<domain> unless --resend-return-path) read from public DNS. No credential at
+//     all; the two API-key checks are skipped, saying why.
+//   API (RESEND_API_KEY): GET only, Resend's own verification status of every domain, and the API keys.
+//
+// Resend has no read-only key. https://resend.com/docs/api-reference/api-keys/create-api-key (read again 2026-11-26)
+// still lists two permissions only: full_access ("Can create, delete, get, and update any resource") and
+// sending_access ("Can only send emails"), and a sending_access key cannot list domains or keys. So the API way needs
+// a full_access key: the collector only ever sends GET (fetchRest refuses anything else and any other origin), but the
+// key could do more in other hands. `collector doctor` says so whenever one is set, and points to the DNS-only way.
+// If you use it: give it a name of its own (for example "Sagentix collector, read only"), keep it in the vault, and
+// expire it if the machine is lost. The checks below then flag it like any other key.
+//
+// DNS records, read 2026-11-26: https://resend.com/docs/guides/dns/cloudflare (TXT resend._domainkey holding the DKIM
+// key; TXT send "v=spf1 include:amazonses.com ~all"; MX send), https://resend.com/docs/add-a-domain ("Return-Path
+// defaults to send.example.com"), https://resend.com/docs/dashboard/domains/custom-return-path (a custom Return-Path
+// replaces "send"; a domain shown CNAME records for sending points them elsewhere, which DNS follows).
 //
 // Pages and schema, all read 2026-11-02:
 //   resend.com/docs/api-reference/introduction: base https://api.resend.com, "Authorization: Bearer re_xxxxxxxxx", a
@@ -35,13 +46,41 @@ import {
   type HttpResponse, type Obj, type RestApi, type Sleep,
 } from "./readonly_http.ts";
 import { posNum } from "./report_files.ts";
+import { resolveTxt } from "node:dns/promises";
 
 export const RESEND_CHECKS = ["sending_domains_authenticated", "api_keys_rotated", "api_keys_in_use"] as const;
 type C = (typeof RESEND_CHECKS)[number];
 
 export const RESEND_BASE = "https://api.resend.com";
 export const RESEND_ENV = { token: "RESEND_API_KEY" } as const;
-export const RESEND_DEFAULTS = { keyMaxAgeDays: 365, inactiveDays: 90 } as const;
+export const RESEND_DEFAULTS = { keyMaxAgeDays: 365, inactiveDays: 90, returnPath: "send" } as const;
+/** The Resend API-key page that lists the permissions; doctor and the skip reasons cite it. */
+export const RESEND_PERMISSIONS_DOC = "https://resend.com/docs/api-reference/api-keys/create-api-key";
+const NO_KEY = `DNS-only mode: no RESEND_API_KEY; Resend has no read-only API key permission (${RESEND_PERMISSIONS_DOC}), so the API-key checks need a full_access key you choose to give`;
+
+/** TXT records of a name, joined per record; [] when there are none, null when DNS did not answer. */
+export interface ResendDns { txt(name: string): Promise<string[] | null> }
+export const realResendDns: ResendDns = {
+  async txt(name) {
+    try { return (await resolveTxt(name)).map((r) => r.join("")); }
+    catch (e) { return ["ENODATA", "ENOTFOUND"].includes(String((e as NodeJS.ErrnoException).code)) ? [] : null; }
+  },
+};
+
+const HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const many = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((x) => String(x).split(",")).map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+/** One domain judged from DNS: a DKIM key published, and an SPF record on its Return-Path subdomain. */
+async function dnsDomain(dns: ResendDns, domain: string, returnPath: string): Promise<{ pass: boolean; detail: string } | { error: string }> {
+  const dkimName = `resend._domainkey.${domain}`, spfName = `${returnPath}.${domain}`;
+  const [dkim, spf] = await Promise.all([dns.txt(dkimName), dns.txt(spfName)]);
+  if (dkim === null || spf === null) return { error: `DNS did not answer for ${dkim === null ? dkimName : spfName}` };
+  const hasDkim = dkim.some((t) => /(^|;)\s*p=[A-Za-z0-9+/]{16,}/.test(t));
+  const hasSpf = spf.some((t) => /^v=spf1\s/i.test(t.trim()));
+  const missing = [...(hasDkim ? [] : [`DKIM key at ${dkimName}`]), ...(hasSpf ? [] : [`SPF record at ${spfName}`])];
+  return { pass: !missing.length, detail: `public DNS: ${missing.length ? `no ${missing.join(" and no ")}` : `DKIM key at ${dkimName}, SPF record at ${spfName}`}; both required (DNS only: Resend's own verification status needs an API key)` };
+}
 const UA = `sagentix-evidence-collector/${COLLECTOR_VERSION} (+https://github.com/Sagentix-Advisors-Inc/sagentix-collector)`;
 const PAGE = 100;
 
@@ -74,13 +113,36 @@ export const resend: Source = {
   options: {
     "resend-key-max-age-days": { type: "string", help: `largest age of a Resend API key, in days (default ${RESEND_DEFAULTS.keyMaxAgeDays})` },
     "resend-inactive-days": { type: "string", help: `days without use after which a Resend API key counts as unused (default ${RESEND_DEFAULTS.inactiveDays})` },
+    "resend-domain": { type: "string", multiple: true, help: "sending domains to check from public DNS, comma-separated: no API key needed (Resend has no read-only key)" },
+    "resend-return-path": { type: "string", help: `the Return-Path subdomain the domains were added with (default ${RESEND_DEFAULTS.returnPath})` },
   },
   emits: RESEND_CHECKS.map((c) => `resend.${c}`),
-  describe: () => "resend team (the API key's)",
+  describe: (opts) => (many(opts["resend-domain"]).length ? `resend domains ${many(opts["resend-domain"]).join(", ")} (DNS, and the API with a key)` : "resend team (the API key's)"),
+  validate(opts) {
+    const bad = many(opts["resend-domain"]).filter((d) => !HOST.test(d));
+    if (bad.length) return `--resend-domain takes host names: ${bad.join(", ")}`;
+    const rp = opts["resend-return-path"];
+    if (rp !== undefined && !(typeof rp === "string" && LABEL.test(rp.toLowerCase()))) return "--resend-return-path takes one DNS label, such as send or outbound";
+    return undefined;
+  },
   async run(ctx: SourceContext): Promise<Result[]> {
     const out = new Emitter<C>("resend", "resend team");
     const given = ctx.clients.resend as RestApi | null | undefined;
     const built = given !== undefined ? given : resendFromEnv(ctx.env);
+    const domains = many(ctx.opts["resend-domain"]);
+    // No key, but domains named: the DNS-only way, which needs no credential.
+    if (!ctx.env[RESEND_ENV.token] && domains.length) {
+      const dns = (ctx.clients.resendDns as ResendDns | undefined) ?? realResendDns;
+      const returnPath = (typeof ctx.opts["resend-return-path"] === "string" ? ctx.opts["resend-return-path"] : RESEND_DEFAULTS.returnPath).toLowerCase();
+      for (const d of domains) {
+        const r = await dnsDomain(dns, d, returnPath);
+        if ("error" in r) out.add("sending_domains_authenticated", "skipped", r.error, `resend domain ${d}`);
+        else out.add("sending_domains_authenticated", r.pass ? "pass" : "fail", r.detail, `resend domain ${d}`, { method: "config-read", itemsRead: 2, complete: true });
+      }
+      out.add("api_keys_rotated", "skipped", NO_KEY, "resend team");
+      out.add("api_keys_in_use", "skipped", NO_KEY, "resend team");
+      return out.results;
+    }
     if (!built || typeof built === "string") { out.skipAll(RESEND_CHECKS, typeof built === "string" ? built : `${RESEND_ENV.token} is not set`); return out.results; }
     const api = withRetry(built, (ctx.clients.sleep as Sleep | undefined) ?? realSleep);
     const now = ctx.now.getTime();

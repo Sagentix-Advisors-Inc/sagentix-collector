@@ -2,12 +2,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPublicKey, verify } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateKeyPair, publicKeyFromPrivate } from "../src/keys.ts";
 import { verifiesV2 } from "./helpers.ts";
-import { policyFiles, pushPolicies } from "../src/policies.ts";
+import { policyFiles, pushPolicies, readPolicyBytes } from "../src/policies.ts";
 import { policiesCommand } from "../src/cli.ts";
 import { SOURCES } from "../src/sources/index.ts";
 
@@ -88,4 +89,46 @@ test("policies: the approved versions come back into approved/, versioned, never
   assert.match(readFileSync(join(d, "approved", "ac-access-control-policy.v3.md"), "utf8"), /version 3, approved .* in Sagentix Comply[\s\S]*Reviewed every quarter/);
   assert.deepEqual(writeApproved([d], approved).map((w) => w.outcome), ["present", "present", "missing"], "a second run writes nothing");
   assert.deepEqual(policyFiles([d]).map((f) => f.name), ["POL-04_code-of-conduct.md", "POL-06_access-control-policy.pdf"], "approved/ is never pushed");
+});
+
+test("policies: the bytes sent are the bytes hashed and signed, and an answer naming other bytes is refused (W4-05)", async () => {
+  const d = mkdtempSync(join(tmpdir(), "policies-bind-"));
+  const body = "%PDF-1.4 Access Control Policy";
+  writeFileSync(join(d, "POL-06_ac.pdf"), body);
+  writeFileSync(join(d, "POL-07_empty.pdf"), "");
+  const sha = createHash("sha256").update(body).digest("hex");
+  const { privatePem } = generateKeyPair();
+  let answer: (m: Record<string, unknown>, mSha: string) => Record<string, unknown> = () => ({});
+  const fetchFn = (async (_u: string, init: RequestInit) => {
+    const h = init.headers as Record<string, string>;
+    const mBytes = Buffer.from(h["x-sagentix-document"], "base64url");
+    const m = JSON.parse(mBytes.toString()) as Record<string, unknown>;
+    assert.equal(createHash("sha256").update(init.body as Uint8Array).digest("hex"), m.sha256, "the body is the file the manifest names");
+    return new Response(JSON.stringify(answer(m, createHash("sha256").update(mBytes).digest("hex"))), { status: 201 });
+  }) as unknown as typeof fetch;
+  const push = () => pushPolicies({ endpoint: "https://comply.example", organization: "org-1", keyId: "k1", pem: privatePem, dirs: [d], fetch: fetchFn, now: () => new Date("2026-11-26T15:00:00Z") });
+
+  answer = (m, mSha) => ({ id: "p1", family: "ac", version: 1, sha256: m.sha256, manifestSha256: mSha });
+  let out = await push();
+  assert.deepEqual(out.map((r) => [r.file, r.outcome, r.sha256]), [["POL-06_ac.pdf", "filed", sha], ["POL-07_empty.pdf", "skipped", undefined]]);
+  assert.equal(out[1].detail, "empty or over 10 MB");
+
+  answer = () => ({ id: "p1", family: "ac", version: 1, sha256: "0".repeat(64) });
+  out = await push();
+  assert.equal(out[0].outcome, "refused");
+  assert.match(out[0].detail, /answered for other bytes \(SHA-256 000000000000…, sent [0-9a-f]{12}…\)/);
+
+  answer = () => ({ id: "p1", family: "ac", version: 1, manifestSha256: "f".repeat(64) });
+  assert.equal((await push())[0].outcome, "refused");
+});
+
+test("policies: readPolicyBytes refuses a symbolic link, a folder and a missing file", () => {
+  const d = mkdtempSync(join(tmpdir(), "policies-read-"));
+  writeFileSync(join(d, "real.pdf"), "%PDF real");
+  symlinkSync(join(d, "real.pdf"), join(d, "link.pdf"));
+  mkdirSync(join(d, "dir.pdf"));
+  assert.ok("bytes" in readPolicyBytes(join(d, "real.pdf")));
+  assert.deepEqual(readPolicyBytes(join(d, "link.pdf")), { error: "a symbolic link, not pushed" });
+  assert.deepEqual(readPolicyBytes(join(d, "dir.pdf")), { error: "not a file" });
+  assert.deepEqual(readPolicyBytes(join(d, "gone.pdf")), { error: "not readable (ENOENT)" });
 });

@@ -32,7 +32,7 @@
 
 import type { Result, Source, SourceContext } from "../types.ts";
 import { entraFromEnv } from "./entra.ts";
-import { Emitter, enc, getAll, isObj, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead } from "./readonly_http.ts";
+import { odataNext, odataValues, Emitter, enc, getAll, isObj, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead } from "./readonly_http.ts";
 import { WIPE_DEFAULTS, ageDays, cmpVersion, deviceResource, judgeWipes, label, minOsOption, posInt, showVersion, versionIn, type WipeAction } from "./device_common.ts";
 
 export const INTUNE_ENV = { tenant: "INTUNE_TENANT_ID", client: "INTUNE_CLIENT_ID", secret: "INTUNE_CLIENT_SECRET", cert: "INTUNE_CLIENT_CERT_FILE" } as const;
@@ -57,8 +57,8 @@ export const PLATFORMS = [
   { os: "macOS", type: "#microsoft.graph.macOSCompliancePolicy" },
 ] as const;
 
-const nextLink = (r: HttpResponse) => (isObj(r.body) ? str(r.body["@odata.nextLink"]) : undefined);
-const values = (b: unknown) => (isObj(b) && Array.isArray(b.value) ? b.value : undefined);
+const nextLink = odataNext;
+const values = odataValues;
 const list = (api: RestApi, path: string, maxPages = 200) => getAll(api, path, values, nextLink, maxPages);
 
 /** Builds a Graph client from INTUNE_* (or ENTRA_*) variables, or explains what is missing. */

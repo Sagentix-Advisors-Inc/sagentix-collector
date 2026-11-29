@@ -3,8 +3,11 @@
 // Get-MpComputerStatus, Get-BitLockerVolume, Get-NetFirewallProfile, whoami /groups /fo csv.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  ADMINISTRATORS_SID, CMD, QUERIES, asList, buildSupported, cleanMessage, encode, lockAfter, parseReading, psArgs, runWindows, script, tokenSids, windows,
+  ADMINISTRATORS_SID, CMD, QUERIES, asList, buildSupported, cleanMessage, loadWindowsReleases, encode, lockAfter, parseReading, psArgs, runWindows, script, tokenSids, windows,
   type Query, type Run, type WinExec,
 } from "../src/sources/windows.ts";
 import { NOW, ok, err, DENIED, NOT_FOUND, WHO_USER, WHO_ADMIN, GOOD, fake } from "./fixtures/local/windows.ts";
@@ -14,17 +17,39 @@ const O = { lockSeconds: 900, signatureDays: 7, updateDays: 35, minBuild: 26200 
 
 test("os_supported without --windows-min-build follows Microsoft's Home and Pro end-of-updates dates: 25H2 passes until 2027-10-12, then 26300 is the floor", () => {
   const on = (d: string) => new Date(`${d}T12:00:00Z`);
-  assert.equal(buildSupported(26200, on("2027-10-12")).pass, true);
+  assert.equal(buildSupported(26200, on("2027-10-12")).result, "pass");
   const after = buildSupported(26200, on("2027-10-13"));
-  assert.equal(after.pass, false, after.detail);
+  assert.equal(after.result, "fail", after.detail);
   assert.match(after.detail, /25H2\): Home and Pro updates ended 2027-10-12; at least 26300 required on 2027-10-13/);
-  assert.equal(buildSupported(26300, on("2027-10-13")).pass, true);
-  assert.equal(buildSupported(28000, on("2028-03-15")).pass, false);   // 26H1 ends before 26H2
-  assert.equal(buildSupported(26300, on("2028-03-15")).pass, true);
-  assert.equal(buildSupported(26100, on("2026-10-26")).pass, false);   // 24H2 Home and Pro: ended
-  assert.equal(buildSupported(19045, on("2026-10-26")).pass, false);
-  assert.equal(buildSupported(29500, on("2030-01-01")).pass, true);    // newer than the page
-  assert.equal(buildSupported(26100, on("2026-10-26"), 26100).pass, true);   // the option still wins
+  assert.equal(buildSupported(26300, on("2027-10-13")).result, "pass");
+  assert.equal(buildSupported(28000, on("2028-03-15")).result, "fail");   // 26H1 ends before 26H2
+  assert.equal(buildSupported(26300, on("2028-03-15")).result, "pass");
+  assert.equal(buildSupported(26100, on("2026-10-26")).result, "fail");   // 24H2 Home and Pro: ended
+  assert.equal(buildSupported(19045, on("2026-10-26")).result, "fail");
+  const newer = buildSupported(29500, on("2030-01-01"));   // newer than the table: not known, so not passed (W4-05)
+  assert.equal(newer.result, "skipped");
+  assert.match(newer.detail, /newer than every version in the release table \(read 2026-10-26, newest 28000 26H1\).*--windows-releases/);
+  assert.equal(buildSupported(26100, on("2026-10-26"), 26100).result, "pass");   // the option still wins
+});
+
+test("os_supported: --windows-releases judges by a newer table, and refuses a malformed one", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "win-rel-"));
+  try {
+    const good = join(dir, "r.json");
+    writeFileSync(good, "\uFEFF" + JSON.stringify({ read: "2027-06-01", releases: [{ build: 26200, version: "25H2", endOfUpdates: "2027-10-12" }, { build: 29500, version: "27H2", endOfUpdates: "2030-10-08" }] }));
+    const t = loadWindowsReleases(good);
+    assert.equal(t.read, "2027-06-01");
+    assert.equal(buildSupported(29500, new Date("2030-01-01T00:00:00Z"), undefined, t).result, "pass");
+    const arr = join(dir, "a.json");
+    writeFileSync(arr, JSON.stringify([{ build: 26200, version: "25H2", endOfUpdates: "2027-10-12" }]));
+    assert.equal(loadWindowsReleases(arr).read, "the date of that file");
+    for (const [name, body, re] of [["bad.json", "{", /not valid JSON/], ["empty.json", "[]", /no release rows/], ["row.json", JSON.stringify([{ build: "x" }]), /row 1 needs/],
+      ["nul.json", JSON.stringify([null]), /row 1 needs/], ["obj.json", JSON.stringify({ releases: "x" }), /no release rows/]] as const) {
+      writeFileSync(join(dir, name), body);
+      assert.throws(() => loadWindowsReleases(join(dir, name)), re);
+    }
+    assert.throws(() => loadWindowsReleases(join(dir, "missing.json")), /ENOENT/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("os_supported: the source run with no --windows-min-build fails 25H2 after its end of updates", async () => {

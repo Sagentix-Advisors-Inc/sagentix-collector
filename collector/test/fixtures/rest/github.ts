@@ -12,12 +12,24 @@ export const classic = {
   required_signatures: { enabled: true }, allow_force_pushes: { enabled: false }, enforce_admins: { enabled: true },
 };
 
+/** The organization's required workflow, which runs dependency review (repository 4242, acme/.github). */
+export const DEPENDENCY_WORKFLOW = { path: ".github/workflows/dependency-review.yml", repository_id: 4242, ref: "refs/heads/main" };
+export const RULES = [
+  { type: "code_scanning", ruleset_source_type: "Organization", parameters: { code_scanning_tools: [{ tool: "CodeQL", alerts_threshold: "errors", security_alerts_threshold: "high_or_higher" }] } },
+  { type: "workflows", ruleset_source_type: "Organization", parameters: { workflows: [DEPENDENCY_WORKFLOW] } },
+];
+const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
 export function repoRoutes(full: string, branch: string): Routes {
   const rp = `/repos/${full}`;
   return {
+    "/repositories/4242": ok({ id: 4242, full_name: "acme/.github" }),
+    "/repos/acme/.github/contents/.github/workflows/dependency-review.yml": ok({ type: "file", encoding: "base64",
+      content: b64("on: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/dependency-review-action@v4\n") }),
+    [`${rp}/contents/SECURITY.md`]: ok({ type: "file", path: "SECURITY.md" }),
     [rp]: ok({ full_name: full, default_branch: branch, archived: false, security_and_analysis: { secret_scanning: { status: "enabled" }, secret_scanning_push_protection: { status: "enabled" } } }),
     [`${rp}/branches/${branch}/protection`]: ok(classic),
-    [`${rp}/rules/branches/${branch}`]: ok([]),
+    [`${rp}/rules/branches/${branch}`]: ok(RULES),
     [`${rp}/contents/.github/CODEOWNERS`]: ok({ type: "file", path: ".github/CODEOWNERS" }),
     [`${rp}/vulnerability-alerts`]: res(204, null),
     [`${rp}/dependabot/alerts`]: ok([{ number: 7, state: "open", created_at: daysAgo(3), security_advisory: { severity: "high" } }]),
@@ -69,5 +81,8 @@ export const C: Contract = {
     dependabot_alerts_enabled: { [`${A}/vulnerability-alerts`]: res(404, { message: "Not Found" }) },
     dependabot_aged_critical_high: { [`${A}/dependabot/alerts`]: ok([{ number: 3, state: "open", created_at: daysAgo(45), security_advisory: { severity: "critical" } }]) },
     code_scanning_enabled: { [`${A}/code-scanning/analyses`]: res(404, { message: "no analysis found" }) },
+    code_scanning_merge_gate: { [`${A}/rules/branches/main`]: ok([RULES[1], { type: "code_scanning", parameters: { code_scanning_tools: [{ tool: "CodeQL", alerts_threshold: "none", security_alerts_threshold: "none" }] } }]) },
+    dependency_review_gate: { [`${A}/rules/branches/main`]: ok([RULES[0]]) },
+    security_policy_present: { [`${A}/contents/SECURITY.md`]: res(404, { message: "Not Found" }) },
   },
 };

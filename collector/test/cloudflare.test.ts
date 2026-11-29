@@ -2,12 +2,12 @@
 // API refuses, and the OPA sub-source.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cloudflare } from "../src/sources/cloudflare.ts";
 import type { CfResponse, CloudflareApi } from "../src/sources/cloudflare/api.ts";
-import { DEFAULT_POLICY_DIR, OPA_CHECKS, opaChecks, spawnOpa, type OpaRunner } from "../src/sources/cloudflare/opa.ts";
+import { DEFAULT_POLICY_DIR, NO_POLICY, OPA_CHECKS, opaChecks, spawnOpa, type OpaRunner } from "../src/sources/cloudflare/opa.ts";
 import type { OptionValue, Result } from "../src/types.ts";
 import { ACCOUNT, NOW, ZONE, cannedOpa, errBody, fakeCloudflare, inDays, missingOpa, okBody } from "./helpers.ts";
 
@@ -50,6 +50,8 @@ const FAILS: Record<string, Record<string, CfResponse>> = {
   gateway_dns_filtering: { [`${A}/gateway/rules`]: okBody([{ id: "g2", enabled: true, action: "allow", filters: ["dns"] }]) },
   device_posture_rules: { [`${A}/devices/posture`]: okBody([]) },
   r2_public_access_off: { [`${A}/r2/buckets/logs/domains/managed`]: okBody({ domain: "pub-1.r2.dev", enabled: true }) },
+  usage_notification: { [`${A}/alerting/v3/policies`]: okBody([{ id: "n1", alert_type: "dos_attack_l7", enabled: true }, { id: "n4", alert_type: "billing_usage_alert", enabled: false }]) },
+  tunnels_behind_access: { [`${A}/cfd_tunnel/tun1/configurations`]: okBody({ config: { ingress: [{ hostname: "open.example.com", service: "http://localhost:1" }, { service: "http_status:404" }] } }) },
   gateway_antivirus: { [`${A}/gateway/configuration`]: okBody({ settings: { antivirus: { enabled_download_phase: true }, tls_decrypt: { enabled: false } } }) },
 };
 
@@ -91,6 +93,28 @@ test("a 403 from the API gives skipped, never pass, for every check", async () =
   assert.ok(rs.length >= cloudflare.emits.length);
   for (const r of rs) assert.equal(r.result, "skipped", `${r.check}: ${r.detail}`);
   assert.ok(rs.every((r) => /HTTP 403/.test(r.detail)), "the detail names the refusal");
+});
+
+test("usage_notification is skipped, never failed, when Cloudflare offers the account no usage or budget alert", async () => {
+  const none = okBody([{ id: "n1", alert_type: "dos_attack_l7", enabled: true }]);
+  const offered = of(await runCf(fakeCloudflare({ [`${A}/alerting/v3/policies`]: none })), "usage_notification")[0];
+  assert.equal(offered.result, "fail");
+  const notOffered = of(await runCf(fakeCloudflare({ [`${A}/alerting/v3/policies`]: none, [`${A}/alerting/v3/available_alerts`]: okBody({ Security: [{ type: "dos_attack_l7" }] }) })), "usage_notification")[0];
+  assert.equal(notOffered.result, "skipped");
+  assert.match(notOffered.detail, /not offered/);
+});
+
+test("tunnels_behind_access: a wildcard Access application covers a hostname; a locally managed tunnel and a missing Tunnel Read are skipped", async () => {
+  const wild = okBody([{ id: "app1", name: "All", type: "self_hosted", domain: "x.example.com", destinations: [{ type: "public", uri: "*.example.com" }], session_duration: "8h" }]);
+  const open = okBody({ config: { ingress: [{ hostname: "open.example.com", service: "http://localhost:1" }] } });
+  const covered = of(await runCf(fakeCloudflare({ [`${A}/access/apps`]: wild, [`${A}/cfd_tunnel/tun1/configurations`]: open })), "tunnels_behind_access")[0];
+  assert.equal(covered.result, "pass", covered.detail);
+  const local = of(await runCf(fakeCloudflare({ [`${A}/cfd_tunnel`]: okBody([{ id: "tun2", name: "edge", config_src: "local" }]) })), "tunnels_behind_access")[0];
+  assert.equal(local.result, "skipped");
+  assert.match(local.detail, /locally managed/);
+  const denied = of(await runCf(fakeCloudflare({ [`${A}/cfd_tunnel`]: errBody(403, "Authentication error") })), "tunnels_behind_access")[0];
+  assert.equal(denied.result, "skipped");
+  assert.match(denied.detail, /Cloudflare Tunnel Read/);
 });
 
 test("a feature missing from the plan is skipped (Page Shield on Free answers 403)", async () => {
@@ -289,18 +313,62 @@ test("OPA results carry the API check ids and resource \"tofu <address>\"", asyn
 
 test("a missing opa binary or state file makes OPA checks skipped, never passed", async () => {
   for (const rs of [
-    await opaChecks(missingOpa, DEFAULT_POLICY_DIR, statePath),
-    await opaChecks(spawnOpa({ PATH: "/nonexistent" }), DEFAULT_POLICY_DIR, statePath),
-    await opaChecks(cannedOpa([]), DEFAULT_POLICY_DIR, join(dir, "absent.json")),
+    await opaChecks(missingOpa, dir, statePath),
+    await opaChecks(spawnOpa({ PATH: "/nonexistent" }), dir, statePath),
+    await opaChecks(cannedOpa([]), dir, join(dir, "absent.json")),
   ]) {
     assert.equal(rs.length, OPA_CHECKS.length);
     for (const r of rs) assert.equal(r.result, "skipped");
   }
-  assert.deepEqual(await opaChecks(missingOpa, DEFAULT_POLICY_DIR, undefined), [], "no --tofu-state: OPA is not asked");
+  assert.deepEqual(await opaChecks(missingOpa, undefined, undefined), [], "no --tofu-state: OPA is not asked");
 });
 
-test("the real opa over the repo's policies passes a hardened state (skipped when opa is absent)", async (t) => {
-  const rs = await opaChecks(spawnOpa(), DEFAULT_POLICY_DIR, statePath);
+// W4-03 (2026-11-26): the default no longer points into the private repository's tree. Without --policy the collector
+// looks in ./opa-policies under its working directory, and skips with instructions when that is absent.
+test("no --policy and no ./opa-policies: every OPA check is skipped with instructions, and opa is never run", async () => {
+  const empty = mkdtempSync(join(tmpdir(), "collector-nopolicy-"));
+  const seen: string[][] = [];
+  const rs = await opaChecks(cannedOpa([{ rule: "dnssec", zone_id: "z1", pass: true, msg: "ok" }], seen), undefined, statePath, empty);
+  assert.equal(rs.length, OPA_CHECKS.length);
+  for (const r of rs) {
+    assert.equal(r.result, "skipped", "never passed without policies");
+    assert.equal(r.detail, NO_POLICY);
+  }
+  assert.match(NO_POLICY, /pass --policy <dir>/);
+  assert.doesNotMatch(NO_POLICY, /iac|\.\.\//, "names no path of the private tree");
+  assert.deepEqual(seen, [], "opa is not run without policies");
+});
+
+test("a --policy directory that does not exist is skipped and named; ./opa-policies is used when --policy is absent", async () => {
+  const rs = await opaChecks(cannedOpa([]), join(dir, "nowhere"), statePath);
+  for (const r of rs) {
+    assert.equal(r.result, "skipped");
+    assert.match(r.detail, /no OPA policies at .*nowhere; pass --policy <dir>/);
+  }
+  const cwd = mkdtempSync(join(tmpdir(), "collector-localpolicy-"));
+  mkdirSync(join(cwd, DEFAULT_POLICY_DIR));
+  const seen: string[][] = [];
+  const ok = await opaChecks(cannedOpa([{ rule: "dnssec", zone_id: "z1", pass: true, msg: "active" }], seen), undefined, statePath, cwd);
+  assert.deepEqual(ok.map((r) => [r.check, r.result]), [["cloudflare.dnssec", "pass"]]);
+  assert.equal(seen[0][4], join(cwd, DEFAULT_POLICY_DIR), "opa eval --data gets the local directory");
+});
+
+test("the Cloudflare source with --tofu-state and no --policy skips OPA with instructions when ./opa-policies is absent", async () => {
+  const here = process.cwd(), empty = mkdtempSync(join(tmpdir(), "collector-nopolicy-src-"));
+  process.chdir(empty);
+  try {
+    const rs = (await runCf(fakeCloudflare(), { "tofu-state": statePath }, cannedOpa([{ rule: "hsts", zone_id: "z1", pass: true, msg: "ok" }])))
+      .filter((r) => r.resource === "tofu state");
+    assert.equal(rs.length, OPA_CHECKS.length);
+    for (const r of rs) assert.deepEqual([r.result, r.detail], ["skipped", NO_POLICY]);
+  } finally {
+    process.chdir(here);
+  }
+});
+
+test("the real opa over ./opa-policies passes a hardened state (skipped when opa or the policies are absent)", async (t) => {
+  // In the private tree collector/opa-policies links to the Rego; the public mirror has no policies and skips this.
+  const rs = await opaChecks(spawnOpa(), undefined, statePath);
   if (rs.every((r) => r.result === "skipped" && /not on PATH|no OPA policies/.test(r.detail))) return t.skip("opa or the policies are absent");
   assert.equal(rs.length, 8);
   for (const r of rs) {

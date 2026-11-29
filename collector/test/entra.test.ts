@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GLOBAL_ADMIN_ROLE, GRAPH_BASE, entra, entraFromEnv } from "../src/sources/entra.ts";
 import { contractSuite, daysAgo, fakeRest, of, res, runWith, type Contract, type Routes } from "./rest_fakes.ts";
-import { TENANT, page, REG2, caMfa, caLegacy, caRisk, MEMBERS, sched, strong, C } from "./fixtures/rest/entra.ts";
+import { TENANT, page, REG2, caMfa, caLegacy, caRisk, caDevice, MEMBERS, sched, strong, C } from "./fixtures/rest/entra.ts";
 
 contractSuite(C);
 
@@ -241,4 +241,21 @@ test("entra.users_mfa_covered: without /users the report itself gives the accoun
   const r = await covered(usersRoute(() => res(403, { error: { message: "denied" } })));
   assert.equal(r.result, "pass", r.detail);
   assert.match(r.detail, /accounts taken from the registration report because \/users is not readable: HTTP 403/);
+});
+
+test("entra: no activity-based timeout policy fails idle_session_timeout; AND with MFA counts as requiring a device", async () => {
+  const none = await runWith(C, fakeRest(GRAPH_BASE, { ...strong(), "/policies/activityBasedTimeoutPolicies": page([]) }));
+  const r = of(none, "entra.idle_session_timeout")[0];
+  assert.equal(r.result, "fail");
+  assert.match(r.detail, /never sign out when idle/);
+  const and = await runWith(C, fakeRest(GRAPH_BASE, { ...strong(), "/identity/conditionalAccess/policies": page([caMfa, { ...caDevice, grantControls: { operator: "AND", builtInControls: ["mfa", "compliantDevice"] } }]) }));
+  assert.equal(of(and, "entra.ca_compliant_device")[0].result, "pass");
+});
+
+test("entra: without Entra ID P1 a missing device-compliance policy is skipped, never failed (the tenant cannot run one)", async () => {
+  const free = page([{ skuPartNumber: "O365_BUSINESS_PREMIUM", capabilityStatus: "Enabled", servicePlans: [{ servicePlanName: "EXCHANGE_S_STANDARD" }] }]);
+  const rs = await runWith(C, fakeRest(GRAPH_BASE, { ...strong(), "/subscribedSkus": free, "/identity/conditionalAccess/policies": page([]) }));
+  const r = of(rs, "entra.ca_compliant_device")[0];
+  assert.equal(r.result, "skipped");
+  assert.match(r.detail, /no Entra ID P1/);
 });

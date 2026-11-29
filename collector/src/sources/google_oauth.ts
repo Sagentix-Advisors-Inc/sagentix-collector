@@ -17,8 +17,9 @@
 // Both endpoints are fixed here; the client file's auth_uri and token_uri are not read, so a tampered file
 // cannot send the code or the refresh token elsewhere. Nothing here prints or logs a token.
 
+import { spawnSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
-import { closeSync, fstatSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { cachedToken, sharedToken, tokenRequest } from "./oauth.ts";
 
@@ -61,15 +62,71 @@ export function authUrl(o: { clientId: string; redirectUri: string; scopes: stri
   return `${GOOGLE_AUTH_URL}?${q}`;
 }
 
-/** Writes the token file with mode 0600, replacing any earlier one in one rename. */
-export function writeTokenFile(path: string, t: TokenFile): void {
+// ── Windows: NTFS access for the signed-in user only ─────────────────────────────────────────────
+// POSIX mode 0600 means nothing on NTFS: a file takes its folder's inherited ACL, which on a shared folder can let
+// Users or Everyone read it. So on Windows the file is made empty, its inheritance cut and one grant left (the
+// collector's own account, by SID, Full control), and only then is the token written. Reading checks the same ACL
+// and refuses a file a broad group can read. icacls and whoami as documented by Microsoft (read 2026-11-26):
+//   learn.microsoft.com/windows-server/administration/windows-commands/icacls: /inheritance:r removes inherited
+//     ACEs, /grant:r replaces the trustee's explicit grants, "*" before a SID names it by SID.
+//   learn.microsoft.com/windows-server/administration/windows-commands/whoami: /user /fo csv /nh prints
+//     "domain\user","S-1-5-…" with no header.
+//   learn.microsoft.com/windows-server/identity/ad-ds/manage/understand-security-identifiers: S-1-1-0 Everyone,
+//     S-1-5-11 Authenticated Users, S-1-5-32-545 BUILTIN\Users, S-1-5-7 Anonymous Logon.
+
+/** Runs a Windows program without a shell; tests pass their own. */
+export type WinExec = (cmd: string, args: string[]) => { status: number | null; stdout: string };
+const realWinExec: WinExec = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 15_000, windowsHide: true });
+  return { status: r.status, stdout: r.stdout ?? "" };
+};
+export interface FileAccess { platform?: NodeJS.Platform; exec?: WinExec }
+
+/** Groups that must never hold an access entry on the token file, by name as icacls prints them and by SID. */
+const BROAD = [/\bEveryone:/i, /\bAuthenticated Users:/i, /BUILTIN\\Users:/i, /\bANONYMOUS LOGON:/i, /\*?S-1-1-0:/, /\*?S-1-5-11:/, /\*?S-1-5-32-545:/, /\*?S-1-5-7:/];
+
+/** The account's SID from `whoami /user /fo csv /nh`, or null. */
+function currentSid(exec: WinExec): string | null {
+  const r = exec("whoami", ["/user", "/fo", "csv", "/nh"]);
+  const m = r.status === 0 ? /"(S-1-[0-9-]+)"/.exec(r.stdout) : null;
+  return m ? m[1] : null;
+}
+
+/** Cuts inheritance and leaves the collector's own account as the only grant; throws when Windows refuses. */
+export function restrictToUser(path: string, exec: WinExec = realWinExec): void {
+  const sid = currentSid(exec);
+  if (!sid) throw new Error("whoami gave no SID for this account, so the token file's access cannot be limited to it");
+  const r = exec("icacls", [path, "/inheritance:r", "/grant:r", `*${sid}:F`]);
+  if (r.status !== 0) throw new Error(`icacls could not limit ${path} to this account (exit ${r.status})`);
+}
+
+/** Why a Windows file is readable by more than its owner, or null when it is not. */
+export function broadAccess(path: string, exec: WinExec = realWinExec): string | null {
+  const r = exec("icacls", [path]);
+  if (r.status !== 0) return `its access list cannot be read (icacls exit ${r.status})`;
+  const hits = r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => BROAD.some((b) => b.test(l)));
+  return hits.length ? `it grants access to ${hits.map((l) => l.slice(l.lastIndexOf(" ", l.indexOf(":(")) + 1)).join(", ")}` : null;
+}
+
+const winFix = (path: string) => `run: icacls "${path}" /inheritance:r /grant:r "%USERNAME%:F" (or run \`collector google-login\` again)`;
+
+/** Writes the token file for its owner only (mode 0600; on Windows, an ACL with one grant), replacing any earlier one in one rename. */
+export function writeTokenFile(path: string, t: TokenFile, o: FileAccess = {}): void {
   const tmp = join(dirname(path), `.${TOKEN_TYPE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  writeFileSync(tmp, JSON.stringify(t, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  const body = JSON.stringify(t, null, 2) + "\n";
+  if ((o.platform ?? process.platform) === "win32") {
+    // Empty first, the ACL set, then the token: it is never on disk under the folder's inherited access.
+    writeFileSync(tmp, "", { flag: "wx" });
+    try {
+      restrictToUser(tmp, o.exec);
+      writeFileSync(tmp, body, { flag: "r+" });
+    } catch (e) { rmSync(tmp, { force: true }); throw e; }
+  } else writeFileSync(tmp, body, { mode: 0o600, flag: "wx" });
   renameSync(tmp, path);
 }
 
 /** The refresh token, or why it cannot be used. */
-export function readTokenFile(path: string, client: OAuthClient, scopes: string[]): string | { error: string } {
+export function readTokenFile(path: string, client: OAuthClient, scopes: string[], o: FileAccess = {}): string | { error: string } {
   // One open, then the mode and the bytes from that same descriptor: a file swapped between a stat and a read by
   // path (CodeQL js/file-system-race) cannot pass the mode check and hand over other contents.
   let fd: number;
@@ -78,7 +135,11 @@ export function readTokenFile(path: string, client: OAuthClient, scopes: string[
   try {
     const st = fstatSync(fd);
     // The file holds a refresh token, so, like an SSH key, it is refused when other users can read it.
-    if (process.platform !== "win32" && (st.mode & 0o077) !== 0) return { error: `${path} is readable by other users (mode ${(st.mode & 0o777).toString(8)}); run chmod 600 on it` };
+    const win = (o.platform ?? process.platform) === "win32";
+    if (!win && (st.mode & 0o077) !== 0) return { error: `${path} is readable by other users (mode ${(st.mode & 0o777).toString(8)}); run chmod 600 on it` };
+    // NTFS has no mode bits: the ACL is read instead, and a file a broad group can read is refused the same way.
+    const broad = win ? broadAccess(path, o.exec) : null;
+    if (broad) return { error: `${path} is readable by other users (${broad}); ${winFix(path)}` };
     raw = readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
   let t: Partial<TokenFile>;

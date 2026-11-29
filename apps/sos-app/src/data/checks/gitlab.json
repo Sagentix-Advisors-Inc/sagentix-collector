@@ -1,0 +1,45 @@
+{
+ "source": "gitlab",
+ "title": "GitLab (REST API v4, personal or group access token with read_api)",
+ "readScopes": [
+  "A GitLab personal access token of a group member, or a group access token (GitLab.com Premium or Ultimate), with the single scope read_api, which \"Grants read access to the API for the token's scope\"; the collector sends it in the PRIVATE-TOKEN header with GET requests only. The token is GITLAB_TOKEN; a self-managed instance is named with --gitlab-url (https only)."
+ ],
+ "checks": [
+  {
+   "id": "gitlab.group_requires_2fa",
+   "title": "The group requires two-factor authentication of every member, with a grace period of at most 48 hours",
+   "scope": "The group's own require_two_factor_authentication setting and two_factor_grace_period (--gitlab-max-2fa-grace-hours). A requirement set on a parent group or the instance is not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "gitlab.default_branch_protected",
+   "title": "The default branch is protected and developers cannot push to it directly",
+   "scope": "Every protected-branch rule of the project whose name or wildcard matches the default branch; the branch fails when no rule matches or any matching rule lets the Developer role push. Pushes allowed to named users, groups or deploy keys are accepted.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "gitlab.default_branch_no_force_push",
+   "title": "Force pushes to the default branch are blocked",
+   "scope": "allow_force_push on every protected-branch rule that matches the default branch; an unprotected default branch fails.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "gitlab.mr_approvals_required",
+   "title": "Merge requests into the default branch need at least one approval",
+   "scope": "The project's approval rules (any_approver and regular; report_approver rules are left out) that apply to the default branch: a rule with no protected branch applies to every branch. The highest approvals_required must reach --gitlab-min-approvals. Premium and Ultimate only; skipped on Free.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "gitlab.mr_author_approval_blocked",
+   "title": "The author of a merge request cannot approve it",
+   "scope": "The project's merge_requests_author_approval setting (false passes); merge_requests_disable_committers_approval is shown in the detail. Premium and Ultimate only; skipped on Free.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "gitlab.mr_approvals_reset_on_push",
+   "title": "Approvals are removed when new commits are pushed to a merge request",
+   "scope": "The project's reset_approvals_on_push setting (true passes); selective_code_owner_removals alone keeps other approvals and does not pass. Premium and Ultimate only; skipped on Free.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

@@ -21,7 +21,7 @@
 //   GET /providers/Microsoft.Compute/virtualMachines, {vm}/instanceView   Reader
 
 import { ADMIN_PORTS, Results, ageDays, arr, isObj, j, rangeHits, str, httpWhy, type Obj } from "../shared-cloud.ts";
-import { API, ARM, armGet, armMessage, listAll, okStatus, rgName, type ArmReply, type AzureTransport } from "./api.ts";
+import { API, ARM, armGet, armMessage, listAll, listPartial, okStatus, rgName, type ArmReply, type AzureTransport } from "./api.ts";
 
 export const AZURE_CHECKS = [
   "defender_plans", "secure_score", "activity_log_export", "keyvault_recoverable",
@@ -33,7 +33,7 @@ export const AZURE_CHECKS = [
 export const MAX_ASSESSMENT_DAYS = 7;
 export type AzureCheck = (typeof AZURE_CHECKS)[number];
 
-const why = (r: ArmReply) => httpWhy(r.reply, armMessage(r));
+const why = (r: ArmReply) => r.note ?? httpWhy(r.reply, armMessage(r));
 
 /** Source prefixes NSG treats as "anyone on the Internet". */
 const OPEN_SOURCES = new Set(["*", "internet", "any", "0.0.0.0/0", "0.0.0.0", "::/0"]);
@@ -81,7 +81,8 @@ async function defenderPlans(t: AzureTransport, S: string, subRes: string, out: 
   const seen = new Map<string, number | string>();
   const count = async (type: string) => {
     if (!seen.has(type)) {
-      const r = await listAll(t, `${S}/resources?$filter=${encodeURIComponent(`resourceType eq '${type}'`)}&api-version=${API.resources}`, 5);
+      // A count cut at 5 pages still shows the type is present, which is all this needs.
+      const r = await listPartial(t, `${S}/resources?$filter=${encodeURIComponent(`resourceType eq '${type}'`)}&api-version=${API.resources}`, 5);
       seen.set(type, "error" in r ? why(r.error) : r.items.length);
     }
     return seen.get(type)!;

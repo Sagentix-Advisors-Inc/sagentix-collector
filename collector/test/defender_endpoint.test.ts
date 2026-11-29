@@ -49,7 +49,12 @@ test("defender_endpoint: machine pages use $top and $skip while a page comes bac
   assert.equal(of(rs, "defender_endpoint.device_onboarded").length, 3);
   rs = await defenderChecks(api, "tenant-1", { ...o, maxDevices: 2 }, NOW);
   const onb = of(rs, "defender_endpoint.device_onboarded");
-  assert.equal(onb.length, 2); assert.match(onb[0].detail, /capped at 2/);
+  // Two devices judged, and one explicit skipped result for the machines past the cap (W4-05).
+  assert.equal(onb.length, 3); assert.match(onb[0].detail, /capped at 2/);
+  const cut = onb.find((r) => r.resource === "defender tenant tenant-1")!;
+  assert.equal(cut.result, "skipped");
+  assert.match(cut.detail, /stopped at 2 row\(s\) with an @odata\.nextLink or a full page still left \(--defender-max-devices 2\)/);
+  assert.equal(cut.complete, false);
   // A capped list cannot show the High-exposure count is within the limit.
   assert.equal(of(rs, "defender_endpoint.high_exposure_devices")[0].result, "skipped");
 });

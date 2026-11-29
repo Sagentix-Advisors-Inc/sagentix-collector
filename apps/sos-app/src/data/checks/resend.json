@@ -1,26 +1,27 @@
 {
  "source": "resend",
- "title": "Resend (REST API, full_access key used for GET only)",
+ "title": "Resend (public DNS with no key; REST API GET with a full_access key only for the key checks)",
  "readScopes": [
-  "A Resend API key with full_access (Resend has no read-only permission; a sending_access key cannot list domains or keys). The collector sends GET requests only, to https://api.resend.com."
+  "None for the domain check: --resend-domain reads each sending domain's DKIM (resend._domainkey.<domain>) and SPF (send.<domain>, or --resend-return-path) records from public DNS.",
+  "Only for the two API-key checks: a Resend API key with full_access. Resend has no read-only permission (full_access or sending_access, https://resend.com/docs/api-reference/api-keys/create-api-key, read 2026-11-26), and a sending_access key cannot list domains or keys. The collector sends GET requests only, to https://api.resend.com, and collector doctor warns whenever such a key is set."
  ],
  "checks": [
   {
    "id": "resend.sending_domains_authenticated",
    "title": "Every Resend sending domain is verified, with its SPF and DKIM records verified",
-   "scope": "Domains whose sending capability is not disabled; the domain status and the status Resend reports for each SPF and DKIM record.",
+   "scope": "Without a key (--resend-domain): the DKIM and SPF records each named domain publishes in public DNS. With a key: domains whose sending capability is not disabled, the domain status and the status Resend reports for each SPF and DKIM record.",
    "evidenceType": "Configuration"
   },
   {
    "id": "resend.api_keys_rotated",
    "title": "Every Resend API key was created within the allowed age (365 days by default)",
-   "scope": "Every API key of the team, by created_at; --resend-key-max-age-days sets the age.",
+   "scope": "Every API key of the team, by created_at; --resend-key-max-age-days sets the age. Needs a full_access key; skipped in the DNS-only mode.",
    "evidenceType": "Configuration"
   },
   {
    "id": "resend.api_keys_in_use",
    "title": "Every Resend API key was used in the last 90 days",
-   "scope": "Every API key of the team, by last_used_at; a key never used fails. --resend-inactive-days sets the window.",
+   "scope": "Every API key of the team, by last_used_at; a key never used fails. --resend-inactive-days sets the window. Needs a full_access key; skipped in the DNS-only mode.",
    "evidenceType": "Configuration"
   }
  ]

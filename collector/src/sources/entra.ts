@@ -83,31 +83,36 @@
 import { readFileSync } from "node:fs";
 import type { Result, Source, SourceContext } from "../types.ts";
 import { cachedToken, entraClientAssertion, sharedToken, tokenRequest } from "./oauth.ts";
-import { DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead } from "./readonly_http.ts";
+import { optList, odataNext, odataValues, DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead } from "./readonly_http.ts";
 
 export const GRAPH_BASE = "https://graph.microsoft.com/v1.0";
 export const ENTRA_ENV = { tenant: "ENTRA_TENANT_ID", client: "ENTRA_CLIENT_ID", secret: "ENTRA_CLIENT_SECRET", cert: "ENTRA_CLIENT_CERT_FILE" } as const;
 export const GLOBAL_ADMIN_ROLE = "62e90394-69f5-4237-9190-012177145e10";
-export const DEFAULTS = { maxGlobalAdmins: 4, maxPermanentAdmins: 2, staleDays: 90 };
+export const DEFAULTS = { maxGlobalAdmins: 4, maxPermanentAdmins: 2, staleDays: 90, idleMinutes: 60 };
+
+/** "hh:mm:ss" or "d.hh:mm:ss" (the definition's WebSessionIdleTimeout) in minutes; undefined when it does not parse. */
+export function idleMinutes(v: unknown): number | undefined {
+  const m = typeof v === "string" ? v.match(/^(?:(\d+)\.)?(\d{1,2}):(\d{2}):(\d{2})$/) : null;
+  return m ? Number(m[1] ?? 0) * 1440 + Number(m[2]) * 60 + Number(m[3]) + Number(m[4]) / 60 : undefined;
+}
 /** Groups and roles whose members users_mfa_covered may look up in one run. */
 export const MAX_MEMBER_LOOKUPS = 100;
 
 export const ENTRA_CHECKS = [
   "mfa_registered", "admins_phishing_resistant", "ca_mfa_all_users", "ca_blocks_legacy_auth", "security_defaults",
   "global_admins_limited", "pim_no_permanent_admins", "guest_invites_restricted", "stale_accounts",
-  "audit_log_available", "risk_policies", "users_mfa_covered",
+  "audit_log_available", "risk_policies", "users_mfa_covered", "ca_compliant_device", "idle_session_timeout",
 ] as const;
 type C = (typeof ENTRA_CHECKS)[number];
 
 /** methodsRegistered values that resist phishing: FIDO2 security keys and passkeys, Windows Hello for Business, certificates. */
 export const PHISHING_RESISTANT = /fido2|passkey|windowshello|x509|certificate/i;
 
-const nextLink = (r: HttpResponse) => (isObj(r.body) ? str(r.body["@odata.nextLink"]) : undefined);
-const values = (b: unknown) => (isObj(b) && Array.isArray(b.value) ? b.value : undefined);
+const nextLink = odataNext;
+const values = odataValues;
 const list = (api: RestApi, path: string) => getAll(api, path, values, nextLink, 200);
 type Listed = Awaited<ReturnType<typeof list>>;
-const listOpt = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === "string" ? [v] : [])
-  .flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
+const listOpt = optList;
 
 /**
  * Builds a Graph client from ENTRA_* variables, or explains what is missing. `target` names another resource API
@@ -132,6 +137,8 @@ export function entraFromEnv(env: NodeJS.ProcessEnv, fetchFn: typeof fetch = fet
 
 export interface EntraOptions {
   maxGlobalAdmins: number; maxPermanentAdmins: number; staleDays: number;
+  /** --entra-idle-minutes: the longest default web-session idle timeout idle_session_timeout accepts (default 60). */
+  idleMinutes?: number;
   /** --entra-mfa-exempt: object ids or user principal names (any case) that users_mfa_covered does not judge. */
   mfaExempt?: string[];
 }
@@ -385,7 +392,7 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
   const caR = await list(api, "/identity/conditionalAccess/policies");
   let ca: Ca | undefined;
   if ("error" in caR) {
-    for (const c of ["ca_mfa_all_users", "ca_blocks_legacy_auth", "risk_policies"] as const) out.skip(c, caR.error, "Conditional Access policies");
+    for (const c of ["ca_mfa_all_users", "ca_blocks_legacy_auth", "risk_policies", "ca_compliant_device"] as const) out.skip(c, caR.error, "Conditional Access policies");
   } else {
     const policies = caR.items.filter(isObj);
     const mfaAll = policies.filter((p) => enabled(p) && allUsers(p) && allApps(p) && unconditional(p)
@@ -398,6 +405,26 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
       && ["exchangeActiveSync", "other"].every((t) => arr(cond(p).clientAppTypes).includes(t)));
     out.add("ca_blocks_legacy_auth", legacy.length ? "pass" : "fail",
       `${legacy.length} enabled polic(ies) block clientAppTypes exchangeActiveSync and other for all users${legacy.length ? ` (${legacy.slice(0, 5).map(name).join(", ")})` : ""}; at least one required`);
+    // ca_compliant_device (P08, 2026-11-28): an enabled policy for all users and all apps whose grant needs a
+    // compliant or hybrid-joined device. conditionalaccessgrantcontrols (learn.microsoft.com/graph/api/resources/
+    // conditionalaccessgrantcontrols?view=graph-rest-1.0, read 2026-11-28): builtInControls include compliantDevice and
+    // domainJoinedDevice; operator AND or OR. With OR, any other control in the list (mfa, for one) lets a person in from
+    // a device nobody checked, so a device control counts only under AND or as the policy's only kind of control.
+    // conditionalaccessapplications and conditionalaccessusers (same date): includeApplications and includeUsers "All".
+    // Licence: Entra ID P1 (learn.microsoft.com/entra/identity/conditional-access/overview, read 2026-11-28).
+    const DEVICE = ["compliantDevice", "domainJoinedDevice"];
+    const device = policies.filter((p) => {
+      const g = grant(p), bic = arr(g.builtInControls).map(String);
+      if (!enabled(p) || !allUsers(p) || !allApps(p) || !bic.some((c) => DEVICE.includes(c))) return false;
+      return g.operator === "AND" || bic.every((c) => DEVICE.includes(c));
+    });
+    // Without Entra ID P1 a tenant cannot run Conditional Access, so "none" is a licence, not a setting (as risk_policies
+    // treats P2): skipped, never failed. Found on Sagentix's own tenant on 2026-11-28 (security defaults, no P1).
+    const deviceHead = `${device.length} enabled polic(ies) for all users and all apps require a compliant or hybrid-joined device (under AND, or as the only grant)`;
+    if (device.length) out.add("ca_compliant_device", "pass", `${deviceHead} (${device.slice(0, 5).map((p) => `${name(p)} with ${exclusions(p)} exclusion(s)`).join(", ")})`);
+    else if (premium === false) out.add("ca_compliant_device", "skipped", `${deviceHead}, and the tenant has no Entra ID P1 (AAD_PREMIUM) to run one`);
+    else if (premium === undefined) out.add("ca_compliant_device", "skipped", `${deviceHead}; licences not readable, so P1 cannot be confirmed (/subscribedSkus)`);
+    else out.add("ca_compliant_device", "fail", `${deviceHead}; the tenant has Entra ID P1, and at least one is required`);
     const risk = policies.filter((p) => enabled(p) && (arr(cond(p).signInRiskLevels).length > 0 || arr(cond(p).userRiskLevels).length > 0));
     if (risk.length) out.add("risk_policies", "pass", `${risk.length} enabled polic(ies) act on sign-in or user risk (${risk.slice(0, 5).map(name).join(", ")})`);
     else if (p2 === false) out.add("risk_policies", "skipped", "no risk-based policy, and the tenant has no Entra ID P2 (AAD_PREMIUM_P2) to run one");
@@ -483,6 +510,31 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
       out.resource, listRead(us));
   }
 
+  // idle_session_timeout (P08, 2026-11-28): GET /policies/activityBasedTimeoutPolicies, Policy.Read.All
+  // (learn.microsoft.com/graph/api/activitybasedtimeoutpolicy-list?view=graph-rest-1.0, read 2026-11-28). The resource page
+  // (…/resources/activitybasedtimeoutpolicy, read 2026-11-28): definition is one JSON string, {"ActivityBasedTimeoutPolicy":
+  // {"Version":1,"ApplicationPolicies":[{"ApplicationId":"default","WebSessionIdleTimeout":"01:00:00"}]}}; ApplicationId
+  // "default" or the Azure portal's; isOrganizationDefault marks the one tenant default. Microsoft 365's "Idle session
+  // timeout" (learn.microsoft.com/microsoft-365/admin/manage/idle-session-timeout-web-apps, read 2026-11-28) covers web
+  // apps only; whether it writes this same policy is not stated there.
+  const ab = await list(api, "/policies/activityBasedTimeoutPolicies");
+  if ("error" in ab) out.skip("idle_session_timeout", ab.error, "activity-based timeout policies");
+  else {
+    const found: number[] = [];
+    let unparsed = 0;
+    for (const p of ab.items.filter(isObj)) for (const d of arr(p.definition)) {
+      let def: unknown;
+      try { def = JSON.parse(String(d)); } catch { unparsed++; continue; }
+      const aps = isObj(def) && isObj(def.ActivityBasedTimeoutPolicy) ? arr(def.ActivityBasedTimeoutPolicy.ApplicationPolicies).filter(isObj) : [];
+      for (const ap of aps) if (ap.ApplicationId === "default") { const m = idleMinutes(ap.WebSessionIdleTimeout); if (m === undefined) unparsed++; else found.push(m); }
+    }
+    const worst = found.length ? Math.max(...found) : undefined;
+    if (worst === undefined && unparsed) out.add("idle_session_timeout", "skipped", `${ab.items.length} activity-based timeout polic(ies), none whose default web-session idle timeout parses`);
+    else out.add("idle_session_timeout", worst !== undefined && worst <= (o.idleMinutes ?? DEFAULTS.idleMinutes) ? "pass" : "fail",
+      worst === undefined ? `${ab.items.length} activity-based timeout polic(ies), none for ApplicationId "default": web sessions never sign out when idle; at most ${o.idleMinutes ?? DEFAULTS.idleMinutes} min required (--entra-idle-minutes)`
+        : `default web-session idle timeout ${Math.round(worst)} min; at most ${o.idleMinutes ?? DEFAULTS.idleMinutes} min required (--entra-idle-minutes)`);
+  }
+
   // Directory audit log.
   const al = await api.get("/auditLogs/directoryAudits?$top=1");
   const first = ok(al) ? values(al.body) : undefined;
@@ -503,6 +555,7 @@ export const entra: Source = {
   options: {
     "entra-max-global-admins": { type: "string", help: `principals allowed to hold Global Administrator (default ${DEFAULTS.maxGlobalAdmins})` },
     "entra-max-permanent-admins": { type: "string", help: `permanent (non-PIM) Global Administrator assignments allowed (default ${DEFAULTS.maxPermanentAdmins})` },
+    "entra-idle-minutes": { type: "string", help: `minutes a web session may stay idle before Entra signs it out (default ${DEFAULTS.idleMinutes}, a Sagentix default)` },
     "entra-stale-days": { type: "string", help: `days without sign-in before an enabled account is stale (default ${DEFAULTS.staleDays})` },
     "entra-mfa-exempt": { type: "string", multiple: true, help: "object id or user principal name of an account users_mfa_covered does not judge, such as a break-glass account (repeatable or comma-separated); results name it by object id only" },
   },
@@ -522,6 +575,7 @@ export const entra: Source = {
       maxGlobalAdmins: intOpt(ctx.opts["entra-max-global-admins"], DEFAULTS.maxGlobalAdmins),
       maxPermanentAdmins: intOpt(ctx.opts["entra-max-permanent-admins"], DEFAULTS.maxPermanentAdmins),
       staleDays: intOpt(ctx.opts["entra-stale-days"], DEFAULTS.staleDays),
+      idleMinutes: intOpt(ctx.opts["entra-idle-minutes"], DEFAULTS.idleMinutes),
       mfaExempt: listOpt(ctx.opts["entra-mfa-exempt"]),
     };
     return redact(await entraChecks(api, tenant, o, ctx.now), [ctx.env[ENTRA_ENV.secret]]);

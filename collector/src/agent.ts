@@ -210,9 +210,13 @@ export function runCommand(configPath: string, exists: (p: string) => boolean, p
   return [process.execPath, [...process.execArgv, CLI_PATH, "run", "--config", configPath]];
 }
 
+const realSocket = (url: string) => new WebSocket(url) as unknown as SocketLike;
+/** Node's built-in WebSocket: unflagged from Node 22. The npm package also runs on Node 20 (W1-03), where it is not. */
+export const hasWebSocket = (g: object = globalThis) => typeof (g as { WebSocket?: unknown }).WebSocket === "function";
+
 export function realAgentIo(): AgentIo {
   return {
-    socket: (url) => new WebSocket(url) as unknown as SocketLike,
+    socket: realSocket,
     spawnRun(configPath, env) {
       // The generated script beside the config when there is one, so a run started from sos-app does what the daily one
       // does (the update checkout, the application scans, then the collector); else this file's own cli.ts, with the
@@ -236,6 +240,10 @@ export async function agent(argv: string[], deps: Deps, io: AgentIo = realAgentI
   let values: { config?: string };
   try { ({ values } = parseArgs({ args: argv, options: { config: { type: "string" } }, strict: true })); } catch (e) { deps.err(`${(e as Error).message}\nusage: collector agent --config collector.config.json`); return 2; }
   if (!values.config) { deps.err("usage: collector agent --config collector.config.json"); return 2; }
+  if (io.socket === realSocket && !hasWebSocket()) {
+    deps.err(`collector agent needs Node.js 22 or later (its built-in WebSocket); this is Node.js ${process.versions.node}. A scheduled \`collector run\` works on Node.js 20.`);
+    return 2;
+  }
   const configPath = resolve(values.config);
   const c = loadConfig(configPath, deps.sources);
   if ("problems" in c) { deps.err(`${values.config} is not a valid collector config:\n  ${c.problems.join("\n  ")}`); return 2; }

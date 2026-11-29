@@ -36,6 +36,14 @@ export const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 export const ok = (r: HttpResponse) => r.status >= 200 && r.status < 300;
 export const enc = encodeURIComponent;
+/** A string option, trimmed, or undefined when unset or blank. */
+export const optStr = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+/** A repeatable or comma-separated option as a list of non-empty, trimmed strings. */
+export const optList = (v: unknown): string[] =>
+  (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((x) => String(x).split(",")).map((x) => x.trim()).filter(Boolean);
+/** Microsoft Graph and Defender (OData): the next page's URL, and a page's items. */
+export const odataNext = (r: HttpResponse) => (isObj(r.body) ? str(r.body["@odata.nextLink"]) : undefined);
+export const odataValues = (b: unknown) => (isObj(b) && Array.isArray(b.value) ? b.value : undefined);
 
 export type Sleep = (ms: number) => Promise<void>;
 export const realSleep: Sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -77,9 +85,20 @@ export function isRateLimited(r: HttpResponse): boolean {
   return RATE_REASONS.test(JSON.stringify(r.body ?? "").slice(0, 2000));
 }
 
-/** How long to wait before retrying: Retry-After, then Okta's X-Rate-Limit-Reset or GitHub's x-ratelimit-reset (epoch seconds), else exponential. Capped at 60 s. */
-export function retryDelayMs(h: Record<string, string>, attempt: number, nowMs: number): number {
-  const cap = 60_000;
+/** A number in [0, 1), as Math.random gives; tests pass a fixed one. */
+export type Random = () => number;
+
+/**
+ * How long to wait before retrying: Retry-After, then Okta's X-Rate-Limit-Reset or GitHub's x-ratelimit-reset (epoch
+ * seconds), else exponential with "equal jitter". Capped at 60 s.
+ *
+ * A wait the server names is kept as given: it says when the limit clears. The computed backoff is spread instead, so
+ * several collectors refused at the same moment (one CI schedule, many repositories) do not retry in step: half the
+ * exponential step, plus a random part of the other half: the "equal jitter" variant in Marc Brooker, "Exponential
+ * Backoff And Jitter", AWS Architecture Blog (aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/), which
+ * keeps a floor under each wait so a retry never fires at once.
+ */
+export function retryDelayMs(h: Record<string, string>, attempt: number, nowMs: number, random: Random = Math.random, cap = 60_000): number {
   const ra = h["retry-after"];
   if (ra !== undefined) {
     const s = Number(ra);
@@ -89,14 +108,34 @@ export function retryDelayMs(h: Record<string, string>, attempt: number, nowMs: 
   }
   const reset = Number(h["x-rate-limit-reset"] ?? h["x-ratelimit-reset"]);
   if (Number.isFinite(reset) && reset > 0) return Math.min(cap, Math.max(1000, reset * 1000 - nowMs + 1000));
-  return Math.min(cap, 1000 * 2 ** attempt);
+  const step = Math.min(cap, 1000 * 2 ** attempt);
+  return Math.round(step / 2 + jitterOf(random) * (step / 2));
+}
+
+/** random() held to [0, 1): a fake that returns 1 or NaN cannot push a wait past its step. */
+const jitterOf = (random: Random) => { const r = random(); return Number.isFinite(r) ? Math.min(Math.max(r, 0), 0.999999) : 0; };
+
+/** How often withRetry tries again. Every field is optional; the defaults are the collector's since 0.3. */
+export interface RetryLimits {
+  /** Retries after a rate limit (429, or a 403 that says so). Default 4. */
+  rateLimit?: number;
+  /** Retries after a 502, 503, 504 or a network failure. Default TRANSIENT_RETRIES (2). */
+  transient?: number;
+  /** Longest single wait, in ms. Default 60,000. */
+  maxDelayMs?: number;
+  /** The jitter's source of randomness (default Math.random). */
+  random?: Random;
 }
 
 /**
- * Retries a rate-limited GET up to `max` times, and a transient failure (502, 503, 504, or a thrown network error or
- * timeout) up to TRANSIENT_RETRIES times, waiting Retry-After when the answer gives one. A thrown error becomes status 0.
+ * Retries a rate-limited GET up to `limits.rateLimit` times (4), and a transient failure (502, 503, 504, or a thrown
+ * network error or timeout) up to `limits.transient` times (2), waiting Retry-After when the answer gives one. A thrown
+ * error becomes status 0. A bare number for `limits` is the rate-limit retries, as before.
  */
-export function withRetry(api: RestApi, sleep: Sleep = realSleep, max = 4, now: () => number = Date.now): RestApi {
+export function withRetry(api: RestApi, sleep: Sleep = realSleep, limits: number | RetryLimits = {}, now: () => number = Date.now): RestApi {
+  const l: RetryLimits = typeof limits === "number" ? { rateLimit: limits } : limits;
+  const max = Math.max(0, l.rateLimit ?? 4), transientMax = Math.max(0, l.transient ?? TRANSIENT_RETRIES);
+  const cap = l.maxDelayMs ?? 60_000, random = l.random ?? Math.random;
   return {
     async get(url: string) {
       let transient = 0;
@@ -104,9 +143,9 @@ export function withRetry(api: RestApi, sleep: Sleep = realSleep, max = 4, now: 
         let r: HttpResponse, thrown = false;
         try { r = await api.get(url); } catch (e) { r = { status: 0, headers: {}, body: { message: `request failed: ${String(e)}` } }; thrown = true; }
         const rate = isRateLimited(r);
-        const again = rate ? attempt < max : (thrown || TRANSIENT_STATUS.has(r.status)) && transient++ < TRANSIENT_RETRIES;
+        const again = rate ? attempt < max : (thrown || TRANSIENT_STATUS.has(r.status)) && transient++ < transientMax;
         if (!again) return r;
-        const wait = retryDelayMs(r.headers, rate ? attempt : transient - 1, now());
+        const wait = retryDelayMs(r.headers, rate ? attempt : transient - 1, now(), random, cap);
         announceRetry(r.status, wait, attempt + 1);
         await sleep(wait);
       }

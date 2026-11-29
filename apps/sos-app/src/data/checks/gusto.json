@@ -1,0 +1,53 @@
+{
+ "source": "gusto",
+ "title": "Gusto (REST API, OAuth access token with employees:read)",
+ "readScopes": [
+  "An OAuth access token for one company, granted by a primary or full-access Gusto admin to the customer's own Gusto app, with the scope employees:read, used only with GET https://api.gusto.com/v1/companies/{company_uuid}/employees. The token is GUSTO_ACCESS_TOKEN and --gusto-company is the company uuid. Gusto access tokens expire after 2 hours, so the token is made just before each run.",
+  "employments:read, only when a terminated employee comes back without a termination (GET /v1/employees/{uuid}/terminations). compensations:read is never needed.",
+  "For the leaver check, the identity provider's own read-only credential, already granted to its source: Okta okta.users.read; Entra ID User.Read.All and AuditLog.Read.All; Google Workspace admin.directory.user.readonly and admin.reports.audit.readonly; JumpCloud users.readonly."
+ ],
+ "checks": [
+  {
+   "id": "gusto.leaver_access_removed",
+   "title": "Each person who left in the period lost identity-provider access within 24 hours of their last day",
+   "scope": "One result per Gusto employee whose termination effective date falls in the period (--gusto-since, default 365 days), joined by work email with the identity provider named by --gusto-idp (Okta, Entra ID, Google Workspace or JumpCloud) through that provider's own read-only credential. A disable or delete time comes from Okta statusChanged, the Entra directory audit (kept 7 or 30 days) or deleted-items list (30 days), or Google suspensionTime and DELETE_USER events (6 months); JumpCloud records no time. Without a time, or with no account under the email, the pass is marked incomplete. The window is --gusto-access-hours.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "gusto.hire_acknowledgement",
+   "title": "Each person hired in the period has a recorded code of conduct or acceptable-use acknowledgement",
+   "scope": "One result per Gusto employee hired in the period; the date comes from the custom field named by --gusto-ack-field (read with include=custom_fields). Skipped when no field is named or no employee carries it.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "gusto.hire_training",
+   "title": "Each person hired in the period completed security awareness training within 30 days",
+   "scope": "One result per Gusto employee hired in the period, joined by employee uuid or work email with the LMS export named by --training-csv; the window is --gusto-training-days.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "gusto.hire_background_check",
+   "title": "Each person hired in the period has a background check recorded",
+   "scope": "One result per Gusto employee hired in the period; the date comes from the custom field named by --gusto-background-field. Skipped when no field is named, because policy decides who needs a check.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "gusto.org_chart_complete",
+   "title": "Every active person has a manager and a job title",
+   "scope": "Active Gusto employees' manager_uuid and primary job title; at most --gusto-max-without-manager people (default 1, the top of the chart) may have no manager, and every manager must be in Gusto.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "gusto.onboarding_complete",
+   "title": "Each active employee finished Gusto onboarding within 30 days of starting",
+   "scope": "One result per active employee hired in the period, plus one line for everyone active who started earlier: onboarding_status onboarding_completed (or onboarded true) passes; within --gusto-onboarding-days of the start an incomplete onboarding is skipped. Gusto onboarding covers the employee's personal, tax and employment-eligibility details; it is not a security screening.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "gusto.termination_recorded",
+   "title": "Every terminated employee has a last day on record",
+   "scope": "Every Gusto employee marked terminated has a termination with an effective date (from the employee list, or GET /v1/employees/{uuid}/terminations with employments:read when the list carries none), so the leaver check can time access removal against it.",
+   "evidenceType": "Report"
+  }
+ ]
+}

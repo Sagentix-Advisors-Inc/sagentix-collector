@@ -11,13 +11,15 @@
 //   build/collector/src/**.js                tsc output (tsconfig.build.json)
 //   build/apps/sos-app/src/data/checks/      the check catalogues, without control mappings (public-catalogue.mjs)
 //   build/apps/sos-app/src/data/fedramp_rules.json
-// The OPA policies (iac/policy/cloudflare) stay out: Sagentix rules are not published (2026-10-17).
+// The OPA policies stay out: Sagentix rules are not published (2026-10-17).
 //
-// It never publishes. The workflow runs `npm publish` on build/ after its own checks.
+// It never publishes. The workflow runs `npm stage publish --provenance` on build/ after its own checks; provenance is on
+// in the manifest only for a run from the public mirror (scripts/publish-config.mjs).
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { publishConfig } from "./publish-config.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));   // collector/
 const repo = dirname(here);
@@ -32,18 +34,27 @@ execFileSync(process.execPath, [join(here, "scripts/public-docs.mjs"), join(here
 copy("collector/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md");
 copy("collector/LICENSE", "LICENSE");
 copy("collector/NOTICE", "NOTICE");
+// Licensed content (ADR 0007): the package must hold no fingerprint of the CSA pack or its canary; the checker and the
+// hash sets stay in the private tree.
+execFileSync(process.execPath, [join(repo, "apps/sos-app/scripts/licensed_fingerprints.mjs"), "scan", out], { stdio: "inherit" });
 
 const pkg = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
+// The repository runs the .ts files through Node's type stripping, hence its own "node": ">=24". The package is
+// compiled JavaScript (tsconfig.build.json, target es2024 syntax only, no newer runtime APIs), so it also runs on the
+// LTS lines before 24 (W1-03, 2026-11-24: --help, doctor, keygen and a dry run checked on Node 20.20.2 and 22.23.5 in
+// node:<v>-slim). The one exception is `collector agent`, which needs the built-in WebSocket of Node 22 and says so.
+const PUBLISHED_ENGINES = { node: ">=20" };
 const repoUrl = process.env.PACKAGE_REPOSITORY_URL;   // e.g. https://github.com/<owner>/<repo>; npm provenance checks it
 const manifest = {
-  name: pkg.name, version: pkg.version, description: pkg.description, type: "module", engines: pkg.engines,
+  name: pkg.name, version: pkg.version, description: pkg.description, type: "module", engines: PUBLISHED_ENGINES,
   license: pkg.license ?? "UNLICENSED",
   bin: { collector: "collector/src/cli.js" },
   files: ["collector/", "apps/", "README.md", "THIRD_PARTY_NOTICES.md", "LICENSE", "NOTICE"],
   dependencies: pkg.dependencies,
   ...(repoUrl ? { repository: { type: "git", url: `git+${repoUrl}.git`, directory: "collector" } } : {}),
-  publishConfig: { access: "public", provenance: true },
+  // provenance only from a public repository's Actions run (scripts/publish-config.mjs; npm trusted publishing).
+  publishConfig: publishConfig(),
 };
 writeFileSync(join(out, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 writeFileSync(join(out, "collector/package.json"), `${JSON.stringify({ name: pkg.name, version: pkg.version, type: "module" }, null, 2)}\n`);
-console.log(`staged ${pkg.name}@${pkg.version} in ${out}`);
+console.log(`staged ${pkg.name}@${pkg.version} in ${out} (provenance ${manifest.publishConfig.provenance ? "on" : "off"})`);

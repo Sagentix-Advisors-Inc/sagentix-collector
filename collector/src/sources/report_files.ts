@@ -2,15 +2,33 @@
 // ScubaGear, Trivy, Grype, Syft, Gitleaks, OpenSSF Scorecard). Nothing here touches the network: the
 // customer's pipeline runs the tool, and the collector reads what it wrote.
 
+import { createHash } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { closeSync, fstatSync, openSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { OptionValue } from "../types.ts";
+
+/**
+ * Each engine report a source reads is bound to the push by its SHA-256 (W4-05): the recorder (src/report.ts
+ * REPORT_CHANNEL, the same string) files the digest under the source that read it, and cli.ts sends it in that
+ * source's entry of collector.sources, inside the signed body. An assessor holding the report file can then show it is
+ * the one the results came from. Only the file's base name goes out, never the local path above it.
+ */
+const reports = channel("sagentix:collector:report");
+export interface ReportDigest { file: string; sha256: string; bytes: number }
+
+/** The digest of the exact bytes read (before any BOM is removed), announced to the run's recorder. */
+export function attestReport(path: string, bytes: Uint8Array, streamed?: { sha256: string; bytes: number }): ReportDigest {
+  const d = { file: basename(path).slice(0, 200), sha256: streamed?.sha256 ?? createHash("sha256").update(bytes).digest("hex"), bytes: streamed?.bytes ?? bytes.byteLength };
+  if (reports.hasSubscribers) reports.publish(d);
+  return d;
+}
 
 /** Largest report read, in bytes. A Trivy or Grype report of a big image stays well under this. */
 export const MAX_REPORT_BYTES = 256 * 1024 * 1024;
 const MAX_IDS = 50;
 
-export type Read<T> = { data: T; path: string; mtime: Date } | { error: string; path: string };
+export type Read<T> = { data: T; path: string; mtime: Date; digest: ReportDigest } | { error: string; path: string };
 
 /** A JSON file, with a UTF-8 BOM (Windows PowerShell 5.1 writes one) removed. Never throws. */
 export function readJsonFile(path: string): Read<unknown> {
@@ -18,15 +36,18 @@ export function readJsonFile(path: string): Read<unknown> {
   // One open, then checks and the read on that descriptor: the file cannot be swapped between them (CodeQL js/file-system-race).
   let fd: number;
   try { fd = openSync(path, "r"); } catch (e) { return unreadable(e); }
-  let st, text: string;
+  let st, buf: Buffer;
   try {
     st = fstatSync(fd);
     if (!st.isFile()) return { path, error: `${basename(path)} is not a file` };
     if (st.size > MAX_REPORT_BYTES) return { path, error: `${basename(path)} is larger than ${MAX_REPORT_BYTES / 1024 / 1024} MB` };
-    text = readFileSync(fd, "utf8");
+    buf = readFileSync(fd);
   } catch (e) { return unreadable(e); } finally { closeSync(fd); }
+  // Hashed as read, whether or not it parses: a report that does not parse was still the input of this run.
+  const digest = attestReport(path, buf);
+  let text = buf.toString("utf8");
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  try { return { path, data: JSON.parse(text), mtime: st.mtime }; } catch {
+  try { return { path, data: JSON.parse(text), mtime: st.mtime, digest }; } catch {
     return { path, error: `${basename(path)} is not valid JSON` };
   }
 }

@@ -33,6 +33,8 @@ export interface SourceReport {
   retries?: number;
   httpErrors?: Record<string, number>;
   diagnostics?: Diagnostic[];
+  /** The engine reports the source read, in the order read, each once (W4-05). */
+  reports?: ReportDigest[];
 }
 /** `deprecation` and `sunset` are the provider's own warning that an endpoint is going (RFC 9745 Deprecation, RFC 8594
  *  Sunset, 2026-10-28): the live API often says so before its documentation does, so the report carries them. */
@@ -73,10 +75,41 @@ export function envSecrets(env: NodeJS.ProcessEnv): string[] {
     .sort((a, b) => b.length - a.length);   // the longest first, so a secret containing another is cut whole
 }
 
-/** Text with every secret value, token shape and email address replaced. */
+/** An encoded form shorter than this is not cut: a few base64 characters match ordinary text by chance. */
+const MIN_FORM = 8;
+
+/** The base64 characters that encode `s` wherever it sits in a longer encoded string: at each of the three byte offsets,
+ *  only the characters every bit of which comes from `s` (a Basic header encodes "user:" + secret, never the secret alone). */
+function base64Forms(s: Buffer): string[] {
+  const out: string[] = [];
+  for (let o = 0; o < 3; o++) {
+    const b64 = Buffer.concat([Buffer.alloc(o), s]).toString("base64").replace(/=+$/, "");
+    const inner = b64.slice(Math.ceil((8 * o) / 6), Math.floor((8 * (o + s.length)) / 6));
+    out.push(inner, inner.replace(/\+/g, "-").replace(/\//g, "_"));
+  }
+  return out;
+}
+
+/** Every spelling of one secret a log line may carry: as it is, base64 and base64url (at any alignment), and URL-encoded
+ *  (encodeURIComponent, and form encoding with + for a space). */
+export function secretForms(secret: string): string[] {
+  const enc = encodeURIComponent(secret);
+  const derived = [...base64Forms(Buffer.from(secret, "utf8")), enc, enc.replace(/%20/g, "+"), encodeURI(secret)];
+  return [...new Set([secret, ...derived.filter((f) => f.length >= MIN_FORM)])];
+}
+
+const formsCache = new WeakMap<readonly string[], string[]>();
+/** Every form of every secret, the longest first, so a secret containing another is cut whole. */
+function allForms(secrets: readonly string[]): string[] {
+  let f = formsCache.get(secrets);
+  if (!f) { f = [...new Set(secrets.filter(Boolean).flatMap(secretForms))].sort((a, b) => b.length - a.length); formsCache.set(secrets, f); }
+  return f;
+}
+
+/** Text with every secret value (raw, base64 or URL-encoded), token shape and email address replaced. */
 export function scrubText(text: string, secrets: readonly string[]): string {
   let t = text;
-  for (const s of secrets) t = t.split(s).join("<secret>");
+  for (const s of allForms(secrets)) t = t.split(s).join("<secret>");
   return t.replace(PEM, "<secret>").replace(JWT, "<secret>").replace(AUTH, (_m, scheme: string) => `${scheme} <secret>`)
     .replace(AWS_KEY_ID, "<secret>").replace(EMAIL, "<email>");
 }
@@ -111,6 +144,9 @@ export function templatePath(path: string): string {
  *  against the source whose call it was. diagnostics_channel publishes synchronously, so the source is still current. */
 export const RETRY_CHANNEL = "sagentix:collector:retry";
 export interface RetryEvent { status: number; waitMs: number; attempt: number }
+/** Where report_files.ts announces each engine report a source read, with its SHA-256 (W4-05). */
+export const REPORT_CHANNEL = "sagentix:collector:report";
+export interface ReportDigest { file: string; sha256: string; bytes: number }
 
 /** Per source, for the end-of-run table and the source's health (src/health.ts). `byStatus` counts the failed calls
  *  per HTTP status ("0": no answer). */
@@ -189,8 +225,16 @@ export class RunRecorder {
         this.statsOf(cur.name).retries++;
         this.options.onRetry?.(cur.name, m as RetryEvent);
       };
+      const onReport = (m: unknown) => {
+        const cur = this.current.getStore();
+        if (!cur) return;
+        const d = m as ReportDigest;
+        const list = (cur.reports ??= []);
+        if (!list.some((x) => x.sha256 === d.sha256 && x.file === d.file)) list.push({ file: d.file, sha256: d.sha256, bytes: d.bytes });
+      };
       subscribe(RETRY_CHANNEL, onRetry);
-      this.release = () => { restoreFetch(); unsubscribe(RETRY_CHANNEL, onRetry); };
+      subscribe(REPORT_CHANNEL, onReport);
+      this.release = () => { restoreFetch(); unsubscribe(RETRY_CHANNEL, onRetry); unsubscribe(REPORT_CHANNEL, onReport); };
     }
     let done = false;
     return () => {

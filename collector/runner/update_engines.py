@@ -6,6 +6,10 @@ most up to date version of Prowler (and keep it up to date as soon as a new vers
 
   check                list the engines with a newer eligible release, as JSON (and a matrix for Actions)
   apply NAME VERSION   move NAME's pins to VERSION, regenerate its catalogues, write the PR body
+  bases [--check]      move the three base images' digests to what their tags point at today (--check: exit 1 if stale)
+
+Every `apply` also moves the base-image digests and, for an engine that installs from PyPI (Prowler, ScubaGoggles,
+Checkov), rewrites its hash-pinned lock in collector/runner/python-locks/ with lock_python.py (uv on PATH).
 
 Pins live in collector/runner/Dockerfile (Prowler, Go, Trivy, Gitleaks, Scorecard, OPA, ScubaGoggles,
 Kubescape and its regolibrary, Checkov, Cinc Auditor, the five MITRE STIG profiles),
@@ -56,6 +60,12 @@ STIG_TS = ROOT / "collector" / "src" / "sources" / "stig.ts"
 GUIDES_GEN = ROOT / "apps" / "sos-app" / "scripts" / "build_control_guides.py"
 PROPERTY_GEN = ROOT / "apps" / "sos-app" / "scripts" / "build_property_map.py"
 CHECKS = ROOT / "apps" / "sos-app" / "src" / "data" / "checks"
+LOCK_PY = ROOT / "collector" / "runner" / "lock_python.py"
+LOCKS = ROOT / "collector" / "runner" / "python-locks"
+# Engines whose Python environment installs from a lock in python-locks/ (lock_python.py ENVS).
+LOCKED = ("prowler", "scubagoggles", "checkov")
+# ARG <NAME>_IMAGE=<repository>:<tag>@sha256:<index digest>, Docker Hub's official images.
+BASE_IMAGE = re.compile(r"^ARG (\w+_IMAGE)=([a-z0-9._/-]+):([\w.-]+)@(sha256:[0-9a-f]{64})$", re.M)
 
 ENGINES: dict[str, dict] = {
     "prowler": {"label": "Prowler", "repo": "prowler-cloud/prowler", "tag": "{v}", "kind": "prowler", "arg": "PROWLER",
@@ -314,6 +324,51 @@ def go_pins(old: str, new: str) -> list[tuple[str, str]]:
     return subs
 
 
+def hub_digest(repository: str, tag: str) -> str:
+    """The digest a Docker Hub tag points at now: its multi-platform index, as `docker pull` resolves it.
+
+    An anonymous pull token from auth.docker.io, then HEAD on the manifest with the index media types; the registry
+    answers with Docker-Content-Digest. Docker Hub: https://docs.docker.com/reference/api/registry/auth/ ; the
+    manifest endpoint: https://distribution.github.io/distribution/spec/api/#existing-manifests (both read 2026-11-26).
+    """
+    repo = repository if "/" in repository else f"library/{repository}"
+    token = json.loads(http(f"https://auth.docker.io/token?service=registry.docker.io&scope=repository:{repo}:pull",
+                            accept="application/json"))["token"]
+    req = urllib.request.Request(f"https://registry-1.docker.io/v2/{repo}/manifests/{tag}", method="HEAD", headers={
+        "User-Agent": "sagentix-engine-updates", "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"})
+    with urllib.request.urlopen(req, timeout=60) as r:  # noqa: S310 (Docker Hub's https registry)
+        digest = r.headers.get("Docker-Content-Digest", "")
+        kind = r.headers.get("Content-Type", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) or ("index" not in kind and "list" not in kind):
+        raise Refused(f"{repository}:{tag}: Docker Hub answered {kind or 'no type'} {digest or 'no digest'}, not an image index")
+    return digest
+
+
+def base_image_subs(dockerfile: str, lookup=hub_digest) -> list[tuple[str, str]]:
+    """(old line, new line) for each base image whose tag has moved."""
+    out = []
+    for m in BASE_IMAGE.finditer(dockerfile):
+        arg, repository, tag, old = m.groups()
+        new = lookup(repository, tag)
+        if new != old:
+            out.append((m.group(0), f"ARG {arg}={repository}:{tag}@{new}"))
+    return out
+
+
+def move_bases(check_only: bool = False) -> list[str]:
+    """Rewrite the base-image digests in the Dockerfile; the lines that moved, as 'old -> new'."""
+    text = DOCKERFILE.read_text()
+    if len(BASE_IMAGE.findall(text)) != 3:
+        raise SystemExit("Dockerfile: expected three base images pinned as ARG <NAME>_IMAGE=<repo>:<tag>@sha256:<digest>")
+    subs = base_image_subs(text)
+    if subs and not check_only:
+        for old, new in subs:
+            text = text.replace(old, new)
+        DOCKERFILE.write_text(text)
+    return [f"{o.split('=', 1)[1]} -> {n.split('@', 1)[1]}" for o, n in subs]
+
+
 def cinc_releases(newest: int = 5) -> list[dict]:
     """The newest Cinc Auditor versions as release-like dicts; the date is the Debian 12 package's Last-Modified."""
     out = []
@@ -550,6 +605,22 @@ def apply(name: str, new: str, out_dir: Path) -> dict:
         write(PROWLER_TS, re.sub(r'^export const PROWLER_VERSION = "[^"]+";', f'export const PROWLER_VERSION = "{new}";',
                                  PROWLER_TS.read_text(), count=1, flags=re.M))
 
+    # The base images move with every engine update, and a PyPI engine's lock is rewritten for its new version.
+    try:
+        moved_bases = move_bases()
+    except (urllib.error.URLError, Refused) as err:
+        moved_bases = []
+        flags.append(f"Could not refresh the base-image digests ({err}); run `update_engines.py bases` by hand.")
+    if moved_bases and str(DOCKERFILE.relative_to(ROOT)) not in changed:
+        changed.append(str(DOCKERFILE.relative_to(ROOT)))
+    if name in LOCKED:
+        rc, log = run([sys.executable, str(LOCK_PY)])
+        if rc != 0:
+            flags.append("collector/runner/lock_python.py failed, so the image cannot build from the old lock:\n\n```\n"
+                         + log[-2000:] + "\n```")
+        _, locks = run(["git", "status", "--porcelain", "--", str(LOCKS.relative_to(ROOT))])
+        changed += [l[3:] for l in locks.splitlines() if l[3:] not in changed]
+
     # Regenerate.
     if e["kind"] == "prowler":
         rc, log = run([sys.executable, str(PROWLER_GEN)])
@@ -598,6 +669,12 @@ def apply(name: str, new: str, out_dir: Path) -> dict:
     if gen_report.strip():
         body += ["Generator report (checks added and removed per provider):", "", "```", gen_report.strip()[-6000:], "```", ""]
     body += ["Files changed: " + ", ".join(f"`{c}`" for c in changed), ""]
+    if moved_bases:
+        body += ["Base images moved to the digests their tags point at today:", "", "```", *moved_bases, "```", ""]
+    if name in LOCKED:
+        body += [f"`collector/runner/python-locks/{name}.txt` was resolved again for {e['label']} {new}; every file in it "
+                 "is pinned by SHA-256 and the image installs it with `pip install --require-hashes`. Its `# held:` line "
+                 "names the floors from `python-fixes.txt` that the engine's own pins refuse.", ""]
     if e["kind"] == "gosource":
         body += [f"The runner builds {e['label']} from source at commit `{new_commit}`, which the build checks the tag still "
                  "points at, with the pinned Go and the floors in `collector/runner/go-module-fixes.txt`.", ""]
@@ -636,7 +713,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name", choices=sorted(ENGINES))
     p.add_argument("version")
     p.add_argument("--out-dir", type=Path, default=Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "engine-update")
+    b = sub.add_parser("bases")
+    b.add_argument("--check", action="store_true", help="exit 1 if a base image's tag has moved, change nothing")
     a = ap.parse_args(argv)
+    if a.cmd == "bases":
+        moved = move_bases(check_only=a.check)
+        print("\n".join(moved) or "base images: every digest is current", file=sys.stderr)
+        return 1 if (a.check and moved) else 0
     if a.cmd == "check":
         updates, notes = check(a.only, a.min_age_days)
         print("\n".join(notes), file=sys.stderr)

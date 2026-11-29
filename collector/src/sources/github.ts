@@ -31,7 +31,7 @@
 // and retries. Personal data: counts and numeric GitHub user ids only.
 
 import type { Outcome, Result, Source, SourceContext } from "../types.ts";
-import {
+import { optList,
   DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, linkNext, ok, realSleep, redact, str, why, withRetry,
   type HttpResponse, type Obj, type RestApi, type Sleep,
 } from "./readonly_http.ts";
@@ -41,6 +41,11 @@ const GITHUB_ORIGIN = new URL(GITHUB_BASE).origin;
 export const GITHUB_TOKEN_ENV = "GITHUB_TOKEN";
 export const DEFAULTS = { maxOwners: 3, maxOutsideCollaborators: 0, alertDays: 30, maxRepos: 200 };
 export const CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"];
+/** Where GitHub looks for a repository's security policy: the root, docs/ or .github/ ("Adding a security policy to your
+ *  repository", docs.github.com/code-security/getting-started/adding-a-security-policy-to-your-repository, read 2026-11-28). */
+export const SECURITY_PATHS = ["SECURITY.md", ".github/SECURITY.md", "docs/SECURITY.md"];
+/** The action GitHub documents for enforcing dependency review on pull requests. */
+export const DEPENDENCY_REVIEW_ACTION = "actions/dependency-review-action";
 
 export const ORG_CHECKS = [
   "org_requires_2fa", "actions_token_read_only", "actions_allowed_restricted", "org_owners_limited", "outside_collaborators", "audit_log_available",
@@ -49,7 +54,7 @@ export const ORG_CHECKS = [
 export const REPO_CHECKS = [
   "default_branch_reviews", "default_branch_dismiss_stale", "default_branch_status_checks", "default_branch_no_force_push",
   "default_branch_signed_commits", "codeowners", "secret_scanning", "push_protection", "dependabot_alerts_enabled",
-  "dependabot_aged_critical_high", "code_scanning_enabled",
+  "dependabot_aged_critical_high", "code_scanning_enabled", "code_scanning_merge_gate", "dependency_review_gate", "security_policy_present",
 ] as const;
 type C = (typeof ORG_CHECKS)[number] | (typeof REPO_CHECKS)[number];
 
@@ -271,6 +276,22 @@ async function repoChecks(api: RestApi, full: string, o: GithubOptions, now: Dat
   });
   out.add("default_branch_signed_commits", judge(p, signed), `signed commits required: ${JSON.stringify(signed(p.classic, p.rules))}; ${views}`, branchRes);
 
+  // code_scanning_merge_gate (P08, 2026-11-28): a ruleset's code_scanning rule blocks a merge until
+  // the named tools report and their alerts stay under the threshold. "Repository rules" (docs.github.com/rest/repos/rules,
+  // API version 2026-03-10, read 2026-11-28): GET /repos/{o}/{r}/rules/branches/{b} needs Metadata (read) and returns active
+  // rules "regardless of the level at which they are configured (e.g. repository or organization)"; a code_scanning rule's
+  // parameters.code_scanning_tools[] holds { tool, alerts_threshold none|errors|errors_and_warnings|all,
+  // security_alerts_threshold none|critical|high_or_higher|medium_or_higher|all }. "Available rules for rulesets"
+  // (docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-
+  // rulesets, read 2026-11-28). Classic branch protection has no such rule, so only the rulesets view decides.
+  const gates = ruleOf(p.rules, "code_scanning").flatMap((x) => arr(params(x).code_scanning_tools).filter(isObj))
+    .filter((t) => t.security_alerts_threshold !== "none" || t.alerts_threshold !== "none");
+  if (!p.rules) out.skip("code_scanning_merge_gate", rl, "the branch's ruleset rules", branchRes);
+  else out.add("code_scanning_merge_gate", gates.length ? "pass" : "fail",
+    `${gates.length} code-scanning merge gate(s) on ${branch}${gates.length ? ` (${gates.slice(0, 5).map((t) => `${String(t.tool)}: security ${String(t.security_alerts_threshold)}, alerts ${String(t.alerts_threshold)}`).join("; ")})` : ""}; a ruleset code_scanning rule with a threshold other than "none" required (rulesets need GitHub Pro, Team or Enterprise for a private repository)`, branchRes);
+
+  await dependencyReview(api, p, branch, out, branchRes, views);
+
   // CODEOWNERS in one of the three places GitHub looks.
   let found: string | undefined, refused: HttpResponse | undefined;
   for (const path of CODEOWNERS_PATHS) {
@@ -281,6 +302,13 @@ async function repoChecks(api: RestApi, full: string, o: GithubOptions, now: Dat
   if (found) out.add("codeowners", "pass", `CODEOWNERS present at ${found}`, res);
   else if (refused) out.skip("codeowners", refused, "repository contents", res);
   else out.add("codeowners", "fail", `no CODEOWNERS at ${CODEOWNERS_PATHS.join(", ")}`, res);
+
+  // security_policy_present (P08, 2026-11-28). The community-profile endpoint has no security-policy field
+  // (docs.github.com/rest/metrics/community, read 2026-11-28), and the GraphQL isSecurityPolicyEnabled would need a POST;
+  // the collector only reads with GET, so it looks for the file where GitHub does (SECURITY_PATHS), then for the account's
+  // default in its public .github repository ("Creating a default community health file", docs.github.com/communities/
+  // setting-up-your-project-for-healthy-contributions/creating-a-default-community-health-file, read 2026-11-28).
+  await securityPolicy(api, owner, rp, res, out);
 
   // Secret scanning and push protection (security_and_analysis shows to repository admins).
   const sa = isObj(repo.body.security_and_analysis) ? repo.body.security_and_analysis : undefined;
@@ -314,6 +342,65 @@ async function repoChecks(api: RestApi, full: string, o: GithubOptions, now: Dat
   else out.skip("code_scanning_enabled", cs, "code scanning analyses", res);
 }
 
+/** First of `files` under `base` (a /repos/{o}/{r} path): the path found, "absent" when every one answers 404, or the
+ *  refusing answer. */
+async function firstFile(api: RestApi, base: string, files: string[]): Promise<string | "absent" | HttpResponse> {
+  let refused: HttpResponse | undefined;
+  for (const path of files) {
+    const r = await api.get(`${base}/contents/${path.split("/").map(enc).join("/")}`);
+    if (ok(r)) return path;
+    if (r.status !== 404) refused = r;
+  }
+  return refused ?? "absent";
+}
+
+async function securityPolicy(api: RestApi, owner: string, rp: string, res: string, out: Emitter<C>): Promise<void> {
+  const own = await firstFile(api, rp, SECURITY_PATHS);
+  if (typeof own === "string" && own !== "absent") return out.add("security_policy_present", "pass", `security policy at ${own}`, res);
+  const dflt = await firstFile(api, `/repos/${enc(owner)}/.github`, SECURITY_PATHS);
+  if (typeof dflt === "string" && dflt !== "absent") return out.add("security_policy_present", "pass", `no policy of its own; the default ${owner}/.github ${dflt} applies`, res);
+  const refused = typeof own !== "string" ? own : typeof dflt !== "string" ? dflt : undefined;
+  if (refused) return out.skip("security_policy_present", refused, "repository contents", res);
+  out.add("security_policy_present", "fail", `no SECURITY.md at ${SECURITY_PATHS.join(", ")}, here or in ${owner}/.github`, res);
+}
+
+// dependency_review_gate (P08, 2026-11-28). No rule type is named for dependency review. GitHub's way to
+// enforce it ("Enforcing dependency review across an organization", docs.github.com/code-security/how-tos/secure-at-scale/
+// configure-organization-security/configure-specific-tools/enforce-dependency-review, read 2026-11-28) is a ruleset's
+// "Require workflows to pass before merging": rule type workflows, parameters.workflows[] { path, repository_id, ref?, sha? }
+// (docs.github.com/rest/repos/rules, read 2026-11-28). The workflow file is read (GET /repositories/{id}, Metadata; GET
+// /repos/{o}/{r}/contents/{path}, Contents) and must use actions/dependency-review-action. A required status check whose
+// name says "dependency review" also counts, by name only, and the detail says so. Dependency review runs on public
+// repositories, and on private ones with GitHub Code Security or Advanced Security ("About dependency review",
+// docs.github.com/code-security/concepts/supply-chain-security/dependency-review, read 2026-11-28).
+async function dependencyReview(api: RestApi, p: Protection, branch: string, out: Emitter<C>, res: string, views: string): Promise<void> {
+  const flows = ruleOf(p.rules, "workflows").flatMap((x) => arr(params(x).workflows).filter(isObj));
+  const seen: string[] = [];
+  let refused: HttpResponse | undefined;
+  for (const w of flows.slice(0, 10)) {
+    const repo = await api.get(`/repositories/${enc(String(w.repository_id ?? ""))}`);
+    const full = ok(repo) && isObj(repo.body) ? str(repo.body.full_name) : undefined;
+    if (!full) { refused = repo; continue; }
+    const ref = str(w.sha) ?? str(w.ref);
+    const path = String(w.path ?? "");
+    const f = await api.get(`/repos/${full.split("/").map(enc).join("/")}/contents/${path.split("/").map(enc).join("/")}${ref ? `?ref=${enc(ref)}` : ""}`);
+    const body = ok(f) && isObj(f.body) && typeof f.body.content === "string" ? Buffer.from(f.body.content, "base64").toString("utf8") : undefined;
+    if (body === undefined) { refused = f; continue; }
+    if (body.includes(DEPENDENCY_REVIEW_ACTION)) seen.push(`${full}/${path}`);
+  }
+  if (seen.length) return out.add("dependency_review_gate", "pass", `required workflow(s) on ${branch} run ${DEPENDENCY_REVIEW_ACTION}: ${seen.slice(0, 5).join(", ")}`, res);
+  const named = /dependency[-_ ]?review/i;
+  const contexts = [
+    ...ruleOf(p.rules, "required_status_checks").flatMap((x) => arr(params(x).required_status_checks).filter(isObj).map((c) => String(c.context ?? ""))),
+    ...(p.classic && isObj(p.classic.required_status_checks)
+      ? [...arr(p.classic.required_status_checks.contexts).map(String), ...arr(p.classic.required_status_checks.checks).filter(isObj).map((c) => String(c.context ?? ""))] : []),
+  ].filter((c) => named.test(c));
+  if (contexts.length) return out.add("dependency_review_gate", "pass", `required status check(s) named for dependency review on ${branch}: ${[...new Set(contexts)].slice(0, 5).join(", ")} (judged by name only)`, res);
+  if (refused) return out.skip("dependency_review_gate", refused, "a required workflow's file", res);
+  const verdict: Outcome = p.classic !== undefined && p.rules !== undefined ? "fail" : "skipped";
+  out.add("dependency_review_gate", verdict, `${flows.length} required workflow(s), none using ${DEPENDENCY_REVIEW_ACTION}, and no required status check named for dependency review on ${branch}; one required; ${views}`, res);
+}
+
 export async function githubChecks(api: RestApi, o: GithubOptions, now: Date, warn: (s: string) => void = () => {}): Promise<Result[]> {
   const out = new Emitter<C>("github", `github org ${o.org}`);
   await orgChecks(api, o, out);
@@ -335,7 +422,7 @@ export async function githubChecks(api: RestApi, o: GithubOptions, now: Date, wa
   return out.results;
 }
 
-const listOpt = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((s) => String(s).split(",")).map((s) => s.trim()).filter(Boolean);
+const listOpt = optList;
 
 export const github: Source = {
   name: "github",

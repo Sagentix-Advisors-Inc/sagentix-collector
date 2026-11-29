@@ -93,6 +93,10 @@ export async function rotateKey(argv: string[], deps: Deps): Promise<number> {
   }
   deps.err(`Key ${keyId} rotated: the new private key is in ${keyPath} (mode 0600); the previous one is kept in ${prev} and sos-app accepts it until ${until || "7 days from now"}, `
     + "then retires it (an owner may do that sooner in sos-app). The key id, the vault and the settings are unchanged; a running agent reconnects with the new key on its next start.");
+  // Least privilege (W4-04): for the overlap, the previous key still signs as this collector. Say so every time, since a
+  // rotation after a suspected leak must not leave the leaked key working for a week.
+  deps.err(`warning: until ${until || "the 7-day overlap ends"}, sos-app still accepts the previous key (its previous_public_key), so anyone holding ${prev} `
+    + "can sign as this collector. If you rotated because the old key may be exposed, retire it now in sos-app (Evidence > Collector keys) and delete that file.");
   deps.out(next.publicKey);
   return 0;
 }

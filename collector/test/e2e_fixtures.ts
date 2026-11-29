@@ -19,6 +19,7 @@ import { C as endpointCentral } from "./fixtures/rest/endpoint_central.ts";
 import { C as entra } from "./fixtures/rest/entra.ts";
 import { C as fleet } from "./fixtures/rest/fleet.ts";
 import { C as github } from "./fixtures/rest/github.ts";
+import { C as gitlab } from "./fixtures/rest/gitlab.ts";
 import { C as googleEndpoints } from "./fixtures/rest/google_endpoints.ts";
 import { C as googleWorkspace } from "./fixtures/rest/google_workspace.ts";
 import { C as intune } from "./fixtures/rest/intune.ts";
@@ -38,6 +39,7 @@ import { fake as fakeAzure } from "./fixtures/cloud/azure.ts";
 import { fake as fakeGcp, P as GCP_PROJECT } from "./fixtures/cloud/gcp.ts";
 import { fakeJira, OPTS as JIRA_OPTS, strong as jiraStrong } from "./fixtures/cloud/jira.ts";
 import { bambooRoutes, BHR, BOPTS, OKTA, oktaUsers, q, RIP, ripRoutes, ROPTS } from "./fixtures/local/hris.ts";
+import { GOPTS, GUSTO, GUSTO_TOKEN, gustoRoutes } from "./fixtures/local/gusto.ts";
 import { fake as fakeMac } from "./fixtures/local/macos.ts";
 import { fake as fakeWindows } from "./fixtures/local/windows.ts";
 import { fake as fakeWeb, HOST, PRIVACY, TOKEN, URL_ } from "./fixtures/local/web.ts";
@@ -48,7 +50,7 @@ const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOStr
 
 /** Every REST source with a contract suite, by its source name. */
 export const CONTRACTS: readonly Contract[] = [
-  entra, okta, jumpcloud, googleWorkspace, github, vercel, pagerduty, stripe, resend,
+  entra, okta, jumpcloud, googleWorkspace, github, gitlab, vercel, pagerduty, stripe, resend,
   fleet, intune, jamf, kandji, defender, workspaceOne, configmgr, googleEndpoints, ivanti, ninjaone, endpointCentral,
 ];
 
@@ -188,8 +190,9 @@ export function e2eSetup(o: { latencyMs?: number } = {}): E2eSetup {
   if (OKTA !== okta.base) throw new Error("the HR fixtures and the Okta contract name different Okta orgs");
   clients.bamboohr = wrap(fakeRest(BHR, bambooRoutes()), "bamboohr");
   clients.rippling = wrap(fakeRest(RIP, ripRoutes()), "rippling");
-  Object.assign(opts, BOPTS, ROPTS);
-  Object.assign(env, { BAMBOOHR_API_KEY: "bhr-key-0123456789", RIPPLING_API_TOKEN: "rip-token-0123456789" });
+  clients.gusto = wrap(lenientRest(GUSTO, gustoRoutes()), "gusto");
+  Object.assign(opts, BOPTS, ROPTS, GOPTS);
+  Object.assign(env, { BAMBOOHR_API_KEY: "bhr-key-0123456789", RIPPLING_API_TOKEN: "rip-token-0123456789", GUSTO_ACCESS_TOKEN: GUSTO_TOKEN });
   clients.cloudflare = wrap(fakeCloudflare(), "cloudflare");
   clients.opa = missingOpa;
   clients.aws = wrap(fakeAws(), "aws");
@@ -201,7 +204,7 @@ export function e2eSetup(o: { latencyMs?: number } = {}): E2eSetup {
   clients.web = wrap(fakeWeb(), "web");
   Object.assign(opts, { "azure-min-secure-score": "70", "gcp-project": [GCP_PROJECT], ...JIRA_OPTS,
     "web-url": URL_, "web-proof": `${HOST}=${TOKEN}`, "web-privacy-url": PRIVACY, "web-delay-ms": "200" }, reports(dir));
-  sources.push("bamboohr", "rippling", "cloudflare", "aws", "azure", "gcp", "jira", "lms", "prowler", "scubagoggles", "scubagear",
+  sources.push("bamboohr", "rippling", "gusto", "cloudflare", "aws", "azure", "gcp", "jira", "lms", "prowler", "scubagoggles", "scubagear",
     "trivy", "grype", "syft", "gitleaks", "scorecard", "stig", "kubescape", "checkov", "vulnscan", "macos", "windows", "web");
   return { args: ["--endpoint", ENDPOINT, "--source", sources.join(","), ...toArgs(opts)], clients, env, dir, sources, calls };
 }

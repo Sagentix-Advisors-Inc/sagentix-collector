@@ -13,6 +13,7 @@ import { delimiter, isAbsolute, join } from "node:path";
 import type { OptionValue, SourceContext } from "./types.ts";
 import { codeForStatus, setPermissionLookup, type Code } from "./diagnostics.ts";
 import { templatePath } from "./report.ts";
+import { remedyFor } from "./remedy.ts";
 import { isObj, realSleep, why, withRetry, type HttpResponse, type RestApi, type Sleep } from "./sources/readonly_http.ts";
 import { oktaFromEnv, OKTA_ENV } from "./sources/okta.ts";
 import { entraFromEnv, ENTRA_ENV } from "./sources/entra.ts";
@@ -23,7 +24,7 @@ import { githubFromEnv, GITHUB_TOKEN_ENV } from "./sources/github.ts";
 import { vercelFromEnv, VERCEL_TOKEN_ENV } from "./sources/vercel.ts";
 import { pagerdutyFromEnv, PAGERDUTY_ENV } from "./sources/pagerduty.ts";
 import { stripeFromEnv, STRIPE_ENV } from "./sources/stripe.ts";
-import { resendFromEnv, RESEND_ENV } from "./sources/resend.ts";
+import { realResendDns, resendFromEnv, RESEND_DEFAULTS, RESEND_ENV, RESEND_PERMISSIONS_DOC, type ResendDns } from "./sources/resend.ts";
 import { fleetFromEnv, FLEET_ENV } from "./sources/fleet.ts";
 import { intuneFromEnv, INTUNE_ENV } from "./sources/intune.ts";
 import { jamfFromEnv, JAMF_ENV, inventoryPath, VERSIONS as JAMF_VERSIONS } from "./sources/jamf.ts";
@@ -37,16 +38,21 @@ import { ninjaoneFromEnv, NINJAONE_ENV } from "./sources/ninjaone.ts";
 import { endpointCentralFromEnv, EC_ENV, SCAN_PATH } from "./sources/endpoint_central.ts";
 import { bamboohrFromEnv, BAMBOOHR_ENV, employeesPath } from "./sources/bamboohr.ts";
 import { ripplingFromEnv, RIPPLING_ENV } from "./sources/rippling.ts";
+import { gitlabFromEnv, GITLAB_ENV } from "./sources/gitlab.ts";
+import { employeesPath as gustoEmployeesPath, gustoFromEnv, GUSTO_ENV } from "./sources/gusto.ts";
 import { fetchCloudflareApi, TOKEN_ENV as CF_TOKEN_ENV, type CloudflareApi } from "./sources/cloudflare/api.ts";
 import { Aws, callerAccount, envCredentials, fetchAwsTransport, queryReq, awsWhy, type AwsTransport } from "./sources/aws/api.ts";
 import { API as AZURE_API, ARM, armGet, fetchAzure, tokenFromEnv as azureToken, type AzureTransport } from "./sources/azure/api.ts";
 import { Gcp, GCP_KEY_ENV, GCP_TOKEN_ENV, fetchGcpTransport, gcpKeyToken, type GcpTransport } from "./sources/gcp/api.ts";
 import { fetchJira, JIRA_ENV, type JiraTransport } from "./sources/jira.ts";
 
-export type Verdict = "pass" | "fail" | "skip";
+/** `warn`: works, but a narrower credential would do (W4-04); never fails the doctor. */
+export type Verdict = "pass" | "fail" | "skip" | "warn";
 /** One line of the doctor's answer. `fix` says what to change when it is not a pass; `code` is the run's diagnostic
  *  code for the same answer (src/diagnostics.ts), so the doctor and sos-app name a fault the same way. */
-export interface Check { what: string; verdict: Verdict; detail: string; fix?: string; code?: Code }
+export interface Check { what: string; verdict: Verdict; detail: string; fix?: string; code?: Code;
+  /** On a refused permission (403): the one command that grants it (src/remedy.ts), when the provider has a CLI for it. */
+  remedy?: string }
 export type Probe = (ctx: SourceContext) => Promise<Check[]>;
 
 const one = (v: OptionValue): string | undefined => (typeof v === "string" ? v : Array.isArray(v) ? v[0] : undefined);
@@ -55,12 +61,12 @@ const sleepOf = (ctx: SourceContext) => (ctx.clients.sleep as Sleep | undefined)
 
 /** The verdict on one answer to `call`: the fix names `permission` on a 403, `creds` on a 401. `label` names the
  *  permission shortly for the pass line. */
-export function judge(label: string, call: string, r: { status: number; message: string }, creds: string, permission: string): Check {
+export function judge(label: string, call: string, r: { status: number; message: string }, creds: string, permission: string, remedy?: string): Check {
   const what = call;
   if (r.status >= 200 && r.status < 300) return { what, verdict: "pass", detail: `HTTP ${r.status} (needs ${label})` };
   const detail = r.message, code = codeForStatus(r.status);
   if (r.status === 401) return { what, verdict: "fail", detail, code, fix: `the credential was refused: check ${creds} (expired, revoked, or for another tenant)` };
-  if (r.status === 403) return { what, verdict: "fail", detail, code, fix: `grant ${permission}` };
+  if (r.status === 403) return { what, verdict: "fail", detail, code, fix: `grant ${permission}`, ...(remedy ? { remedy } : {}) };
   if (r.status === 404) return { what, verdict: "fail", detail, code, fix: `not found: check the organization, team, project or URL given (or the feature is not on this plan); needs ${permission}` };
   if (r.status === 429) return { what, verdict: "fail", detail, code, fix: "rate limited even after retries: run the doctor again in a few minutes" };
   if (r.status === 0) return { what, verdict: "fail", detail, code, fix: "no answer: check the network path from this runner (proxy, firewall, DNS) and the URL in the credentials" };
@@ -75,7 +81,7 @@ const credsCheck = (ok: boolean, creds: string, why?: string): Check =>
 const CALLS = new Map<Probe, (ctx: SourceContext) => [string, string][]>();
 
 /** A REST source: the client the source builds (or the one injected), then one GET per [path, permission]. */
-function rest(o: { key: string; creds: string; build: (ctx: SourceContext) => RestApi | string; calls: (ctx: SourceContext) => [string, string][] }): Probe {
+function rest(o: { key: string; source?: string; creds: string; build: (ctx: SourceContext) => RestApi | string; calls: (ctx: SourceContext) => [string, string][] }): Probe {
   const probe: Probe = async (ctx) => {
     const given = ctx.clients[o.key] as RestApi | null | undefined;
     const built = given !== undefined ? (given ?? "no client") : o.build(ctx);
@@ -85,7 +91,8 @@ function rest(o: { key: string; creds: string; build: (ctx: SourceContext) => Re
     for (const [path, permission] of o.calls(ctx)) {
       let r: HttpResponse;
       try { r = await api.get(path); } catch (e) { r = { status: 0, headers: {}, body: { message: String(e) } }; }
-      out.push(judge(permission, `GET ${path.split("?")[0]}`, { status: r.status, message: why(r) }, o.creds, permission));
+      out.push(judge(permission, `GET ${path.split("?")[0]}`, { status: r.status, message: why(r) }, o.creds, permission,
+        r.status === 403 ? remedyFor(o.source ?? o.key, { permission, env: ctx.env }) : undefined));
       // A refused credential refuses every call: one line says it.
       if (r.status === 401) break;
     }
@@ -133,8 +140,91 @@ const binCheck = (bin: string, env: NodeJS.ProcessEnv, install: string): Check =
 
 const graphCreds = (pre: { tenant: string; client: string; secret: string; cert: string }) => `${pre.tenant}, ${pre.client} and ${pre.secret} or ${pre.cert} (or their ENTRA_* twins)`;
 const ENTRA_CREDS = `${ENTRA_ENV.tenant}, ${ENTRA_ENV.client} and ${ENTRA_ENV.secret} or ${ENTRA_ENV.cert}`;
+/** A probe followed by least-privilege lines; the REST paths stay the probe's, for permissionFor. */
+function then(probe: Probe, more: (ctx: SourceContext, out: Check[]) => Check[] | Promise<Check[]>): Probe {
+  const p: Probe = async (ctx) => { const out = await probe(ctx); return [...out, ...(await more(ctx, out))]; };
+  const calls = CALLS.get(probe);
+  if (calls) CALLS.set(p, calls);
+  return p;
+}
+
+/** Google's own advice (cloud.google.com/iam/docs/best-practices-service-accounts, "Avoid using domain-wide delegation",
+ *  read 2026-11-26): domain-wide delegation lets a service account impersonate any user, super admins included; use the
+ *  OAuth consent flow where it serves. google_workspace can (`collector google-login`); google_endpoints cannot yet. */
+export const DWD_DOC = "https://cloud.google.com/iam/docs/best-practices-service-accounts";
+function dwdWarning(ctx: SourceContext): Check[] {
+  if (!ctx.env[GOOGLE_ENV.keyFile]) return [];
+  const both = !!ctx.env[OAUTH_ENV.clientFile];
+  return [{ what: "least privilege", verdict: "warn",
+    detail: `${GOOGLE_ENV.keyFile} is a service-account JSON key with domain-wide delegation: whoever holds it can act as any user in the domain, super admins included, for its scopes (${DWD_DOC})${both ? `; it is used even though ${OAUTH_ENV.clientFile} is set` : ""}`,
+    fix: `this source reads the same with scoped OAuth and no exportable key: run \`collector google-login\`, set ${OAUTH_ENV.clientFile}, then remove ${GOOGLE_ENV.keyFile} and ${GOOGLE_ENV.admin} (keep them only for google_endpoints, which still needs them)` }];
+}
+
+/** Resend has no read-only permission: a key that can list API keys is full_access (a sending_access key cannot). */
+function resendWarning(ctx: SourceContext, out: Check[]): Check[] {
+  if (!out.some((c) => c.what === "GET /api-keys" && c.verdict === "pass")) return [];
+  return [{ what: "least privilege", verdict: "warn",
+    detail: `${RESEND_ENV.token} is a full_access key: it can create, delete and update any Resend resource, and Resend has no read-only permission (${RESEND_PERMISSIONS_DOC}); the collector only sends GET with it`,
+    fix: `for the domain check alone, remove ${RESEND_ENV.token} and give --resend-domain <your sending domains>: the DNS-only way needs no key. Keep the key only for the two API-key checks, named for the collector and with an expiry` }];
+}
+
+/** Gusto's token_info names the token's company and scopes (docs.gusto.com/app-integrations/reference/get-v1-token-info.md,
+ *  read 2026-11-26): the company must be --gusto-company, and a write scope is more than the collector needs. */
+async function gustoScopeCheck(ctx: SourceContext, out: Check[]): Promise<Check[]> {
+  if (!out.some((c) => c.what === "GET /v1/token_info" && c.verdict === "pass")) return [];
+  const given = ctx.clients.gusto as RestApi | null | undefined;
+  const api = given ?? gustoFromEnv(ctx.env, ctx.opts["gusto-demo"] === true);
+  if (typeof api === "string") return [];
+  const r = await withRetry(api, sleepOf(ctx)).get("/v1/token_info");
+  const b = isObj(r.body) ? r.body : {};
+  const scopes = (typeof b.scope === "string" ? b.scope : "").split(/\s+/).filter(Boolean);
+  const company = isObj(b.resource) && b.resource.type === "Company" && typeof b.resource.uuid === "string" ? b.resource.uuid : undefined;
+  const want = one(ctx.opts["gusto-company"]);
+  const lines: Check[] = [];
+  if (!want) lines.push({ what: "input", verdict: "fail", detail: "no --gusto-company given", fix: `give --gusto-company ${company ?? "<company uuid>"}` });
+  else if (company && company.toLowerCase() !== want.toLowerCase()) lines.push({ what: "company", verdict: "fail", detail: `the token is for company ${company}, not ${want}`, fix: "give the uuid the token was granted for, or grant the app access to that company" });
+  const write = scopes.filter((s) => /:write$/i.test(s));
+  if (write.length) lines.push({ what: "least privilege", verdict: "warn", detail: `the token carries write scopes (${write.join(", ")}); the collector only sends GET`,
+    fix: "ask Gusto to limit the app to employees:read and employments:read (scopes are assigned at Gusto's app review)" });
+  return lines;
+}
+
+const resendApiProbe = (): Probe => rest({ key: "resend", creds: RESEND_ENV.token, build: (c) => resendFromEnv(c.env),
+  calls: () => [["/domains?limit=1", "a key with full_access (Resend has no read-only key)"], ["/api-keys?limit=1", "a key with full_access (Resend has no read-only key)"]] });
+
+/** The resend probe: the DNS-only way when no key is set and domains are named, else the API calls and the warning. */
+function resendProbe(): Probe {
+  const api = then(resendApiProbe(), resendWarning);
+  const p: Probe = async (ctx) => {
+    const domains = many(ctx.opts["resend-domain"]).map((d) => d.toLowerCase());
+    if (ctx.env[RESEND_ENV.token] || !domains.length) return api(ctx);
+    const dns = (ctx.clients.resendDns as ResendDns | undefined) ?? realResendDns;
+    const rp = (one(ctx.opts["resend-return-path"]) ?? RESEND_DEFAULTS.returnPath).toLowerCase();
+    const out: Check[] = [{ what: "credentials", verdict: "pass", detail: `none needed: DNS only for ${domains.length} domain(s); the two API-key checks are skipped without ${RESEND_ENV.token}` }];
+    for (const d of domains) {
+      const name = `resend._domainkey.${d}`;
+      const txt = await dns.txt(name);
+      out.push(txt === null
+        ? { what: `DNS ${name}`, verdict: "fail", detail: "no answer", fix: "check the network path from this runner to its DNS resolver" }
+        : txt.length ? { what: `DNS ${name}`, verdict: "pass", detail: `${txt.length} TXT record(s); the run also reads ${rp}.${d}` }
+          : { what: `DNS ${name}`, verdict: "fail", detail: "no TXT record", fix: `add the DKIM record Resend shows for ${d}, or check --resend-domain` });
+    }
+    return out;
+  };
+  const calls = CALLS.get(api);
+  if (calls) CALLS.set(p, calls);
+  return p;
+}
+
 const GOOGLE_CREDS = `${GOOGLE_ENV.keyFile} and ${GOOGLE_ENV.admin} (service account with domain-wide delegation), or ${OAUTH_ENV.clientFile} after \`collector google-login\``;
 const googleCustomer = (env: NodeJS.ProcessEnv) => env[GOOGLE_ENV.customer] || "my_customer";
+
+/** The one grant each cloud probe checks: these sources read through a query API or one call, not REST paths. */
+const GRANT = {
+  aws: "the AWS managed policy SecurityAudit (or iam:GetAccountSummary) to the role",
+  azure: "the Reader role (and Security Reader) on the subscription to the app",
+  gcp: "roles/iam.securityReviewer and roles/viewer on the project to the service account",
+} as const;
 
 export const PROBES: Record<string, Probe> = {
   // ── Identity and code ────────────────────────────────────────────────────────────────────────────
@@ -153,9 +243,9 @@ export const PROBES: Record<string, Probe> = {
     build: (c) => jumpcloudFromEnv(c.env, { region: one(c.opts["jumpcloud-region"]), orgId: one(c.opts["jumpcloud-org-id"]) }),
     calls: () => [["/organizations?limit=1", "the API key scope organizations.readonly"], ["/systemusers?limit=1&skip=0", "the API key scope users.readonly"],
       ["/v2/authn/policies?limit=1&skip=0", "the API key scope authn.readonly"], ["/systems?limit=1&skip=0", "the API key scope systems.readonly"]] }),
-  google_workspace: rest({ key: "google", creds: GOOGLE_CREDS, build: (c) => googleFromEnv(c.env),
+  google_workspace: then(rest({ key: "google", source: "google_workspace", creds: GOOGLE_CREDS, build: (c) => googleFromEnv(c.env),
     calls: (c) => [[`/admin/directory/v1/users?customer=${encodeURIComponent(googleCustomer(c.env))}&maxResults=1&projection=basic`, "the scope https://www.googleapis.com/auth/admin.directory.user.readonly in domain-wide delegation"],
-      ["/admin/reports/v1/activity/users/all/applications/admin?maxResults=1", "the scope https://www.googleapis.com/auth/admin.reports.audit.readonly in domain-wide delegation"]] }),
+      ["/admin/reports/v1/activity/users/all/applications/admin?maxResults=1", "the scope https://www.googleapis.com/auth/admin.reports.audit.readonly in domain-wide delegation"]] }), dwdWarning),
   github: rest({ key: "github", creds: `${GITHUB_TOKEN_ENV} (a fine-grained token, read-only)`, build: (c) => githubFromEnv(c.env),
     calls: (c) => {
       const org = one(c.opts["github-org"]);
@@ -164,6 +254,14 @@ export const PROBES: Record<string, Probe> = {
       return [[`/orgs/${o}`, "membership of the organization"], [`/orgs/${o}/members?role=admin&per_page=1`, "the fine-grained permission Organization: Members (read)"],
         [`/orgs/${o}/actions/permissions`, "the fine-grained permission Organization: Administration (read)"],
         [`/orgs/${o}/repos?type=all&per_page=1`, "the fine-grained permission Repository: Metadata (read), on all repositories"]];
+    } }),
+  gitlab: rest({ key: "gitlab", creds: `${GITLAB_ENV.token} (a personal or group access token with the single scope read_api)`, build: (c) => gitlabFromEnv(c.env, one(c.opts["gitlab-url"])),
+    calls: (c) => {
+      const group = one(c.opts["gitlab-group"]);
+      if (!group) return [["/groups?per_page=1", "the token scope read_api (the token is only checked; give --gitlab-group to check the group's)"]];
+      const g = encodeURIComponent(group);
+      return [[`/groups/${g}?with_projects=false`, "the token scope read_api, from a member of the group"],
+        [`/groups/${g}/projects?include_subgroups=true&archived=false&per_page=1`, "the token scope read_api, from a member of the group"]];
     } }),
   vercel: rest({ key: "vercel", creds: VERCEL_TOKEN_ENV, build: (c) => vercelFromEnv(c.env),
     calls: (c) => {
@@ -177,13 +275,18 @@ export const PROBES: Record<string, Probe> = {
       ["/incident_workflows?limit=1", "incident_workflows.read"]] }),
   stripe: rest({ key: "stripe", creds: `${STRIPE_ENV.token} (a restricted key, rk_...)`, build: (c) => stripeFromEnv(c.env),
     calls: () => [["/v1/webhook_endpoints?limit=1", "the restricted key permission Webhook Endpoints: Read"]] }),
-  resend: rest({ key: "resend", creds: RESEND_ENV.token, build: (c) => resendFromEnv(c.env),
-    calls: () => [["/domains?limit=1", "a key with full_access (Resend has no read-only key)"], ["/api-keys?limit=1", "a key with full_access (Resend has no read-only key)"]] }),
+  resend: resendProbe(),
   // ── HR ───────────────────────────────────────────────────────────────────────────────────────────
   bamboohr: rest({ key: "bamboohr", creds: `${BAMBOOHR_ENV.key} and --bamboohr-company`, build: (c) => bamboohrFromEnv(c.env, one(c.opts["bamboohr-company"])),
     calls: () => [[employeesPath("active", ["status"]).replace(/page%5Blimit%5D=\d+/, "page%5Blimit%5D=1"), "an API key of a user allowed to see employees' status (BambooHR access level)"]] }),
   rippling: rest({ key: "rippling", creds: RIPPLING_ENV.token, build: (c) => ripplingFromEnv(c.env),
     calls: () => [["/workers/?limit=1", "the token scope to read workers (workers:read)"]] }),
+  gusto: then(rest({ key: "gusto", creds: `${GUSTO_ENV.token} (an OAuth access token of the company's own Gusto app; it lasts 2 hours)`, build: (c) => gustoFromEnv(c.env, c.opts["gusto-demo"] === true),
+    calls: (c) => {
+      const company = one(c.opts["gusto-company"]);
+      return [["/v1/token_info", "a Gusto access token for one company"],
+        ...(company ? [[gustoEmployeesPath(company, false, 1).replace(/per=\d+/, "per=1"), "the OAuth scope employees:read"] as [string, string]] : [])];
+    } }), gustoScopeCheck),
   // ── Devices ──────────────────────────────────────────────────────────────────────────────────────
   fleet: rest({ key: "fleet", creds: `${FLEET_ENV.url} and ${FLEET_ENV.token} (an API-only user with the global Observer role)`, build: (c) => fleetFromEnv(c.env),
     calls: () => [["/hosts?page=0&per_page=1&order_key=id&order_direction=asc&populate_policies=true", "the global Observer role"]] }),
@@ -252,7 +355,7 @@ export const PROBES: Record<string, Probe> = {
     if ("error" in who) return [{ what: "credentials", verdict: "fail", detail: `sts:GetCallerIdentity: ${who.error}`, fix: `check ${creds} (expired session or wrong account)` }];
     out.push({ what: "credentials", verdict: "pass", detail: `sts:GetCallerIdentity: account ${who.account}` });
     const r = await api.send(queryReq("iam", "us-east-1", "GetAccountSummary", "2010-05-08"));
-    out.push(judge("iam:GetAccountSummary", "iam GetAccountSummary", { status: r.status, message: awsWhy(r) }, creds, "the AWS managed policy SecurityAudit (or iam:GetAccountSummary) to the role"));
+    out.push(judge("iam:GetAccountSummary", "iam GetAccountSummary", { status: r.status, message: awsWhy(r) }, creds, GRANT.aws, remedyFor("aws", { permission: GRANT.aws, env: ctx.env })));
     return out;
   },
   azure: async (ctx) => {
@@ -262,9 +365,11 @@ export const PROBES: Record<string, Probe> = {
     if (!t) return [credsCheck(false, creds)];
     const out: Check[] = [credsCheck(true, creds)];
     const subs = many(ctx.opts["azure-subscription"]);
-    for (const url of subs.length ? subs.map((s) => `${ARM}/subscriptions/${encodeURIComponent(s)}?api-version=${AZURE_API.subscriptions}`) : [`${ARM}/subscriptions?api-version=${AZURE_API.subscriptions}`]) {
+    for (const sub of subs.length ? subs : [undefined]) {
+      const url = sub ? `${ARM}/subscriptions/${encodeURIComponent(sub)}?api-version=${AZURE_API.subscriptions}` : `${ARM}/subscriptions?api-version=${AZURE_API.subscriptions}`;
       const r = await armGet(t, url);
-      out.push(judge("Reader", `GET ${new URL(url).pathname}`, { status: r.status, message: `HTTP ${r.status}` }, creds, "the Reader role (and Security Reader) on the subscription to the app"));
+      out.push(judge("Reader", `GET ${new URL(url).pathname}`, { status: r.status, message: `HTTP ${r.status}` }, creds, GRANT.azure,
+        remedyFor("azure", { permission: GRANT.azure, env: ctx.env, subscription: sub })));
     }
     return out;
   },
@@ -281,7 +386,7 @@ export const PROBES: Record<string, Probe> = {
     for (const p of projects) {
       const r = await api.call("POST", `https://cloudresourcemanager.googleapis.com/v1/projects/${encodeURIComponent(p)}:getIamPolicy`, { options: { requestedPolicyVersion: 3 } });
       out.push(judge("roles/iam.securityReviewer", `POST projects/${p}:getIamPolicy`, { status: r.status, message: `HTTP ${r.status}` }, creds,
-        "roles/iam.securityReviewer and roles/viewer on the project to the service account"));
+        GRANT.gcp, remedyFor("gcp", { permission: GRANT.gcp, env: ctx.env, project: p })));
     }
     return out;
   },
@@ -356,11 +461,14 @@ export const doctorHint = (source: string) => `run \`collector doctor --config <
  * paths they name without them.
  */
 export function permissionFor(source: string, path: string): string | undefined {
+  if (Object.hasOwn(GRANT, source)) return GRANT[source as keyof typeof GRANT];
   const calls = CALLS.get(PROBES[source]);
   if (!calls) return undefined;
   let list: [string, string][];
   try { list = calls({ opts: {}, env: {}, clients: {}, now: new Date(0), warn: () => {} }); } catch { return undefined; }
   const want = templatePath(path);
-  return list.find(([p]) => templatePath(new URL(p, "https://x.invalid").pathname) === want)?.[1];
+  // A probe's path is relative to the source's base URL, which may carry a version (Graph's /v1.0, Jamf's /api):
+  // the call's path matches when it is the probe's, or ends with it at a segment boundary.
+  return list.find(([p]) => { const t = templatePath(new URL(p, "https://x.invalid").pathname); return want === t || (t.startsWith("/") && want.endsWith(t)); })?.[1];
 }
-setPermissionLookup(permissionFor);
+setPermissionLookup(permissionFor, (source, permission) => remedyFor(source, { permission }));

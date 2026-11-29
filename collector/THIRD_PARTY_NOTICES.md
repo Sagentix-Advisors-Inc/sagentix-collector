@@ -5,7 +5,7 @@ The collector runs these programs as separate processes, or reads their output. 
 ## Prowler
 
 - Project: https://github.com/prowler-cloud/prowler
-- Version: 5.47.0 (git tag `5.47.0`, commit 555a4cc469907e26ef007eb79af2b6cb4bddd6c6; PyPI `prowler==5.47.0`)
+- Version: 5.52.0 (git tag `5.52.0`, commit dea664572ca5b3795c25bbf10ad291766a08ca59; PyPI `prowler==5.52.0`)
 - Licence: Apache License 2.0
 - Copyright: Copyright @ 2024 Toni de la Fuente (as stated in Prowler's LICENSE file)
 - Used for: the `prowler` source (`src/sources/prowler.ts`) runs the `prowler` command or reads its OCSF output. `apps/sos-app/src/data/checks/prowler_<provider>.json` holds Prowler check ids, check titles (`CheckTitle`), severities and the FedRAMP 20x KSI and NIST SP 800-53 mappings, all read from that release by `apps/sos-app/scripts/build_prowler_catalog.py`.
@@ -13,7 +13,7 @@ The collector runs these programs as separate processes, or reads their output. 
 - Texts copied: `apps/sos-app/src/data/guidance/prowler_remediation_<provider>.json` holds, for each check in that provider's catalogue, Prowler's own `Risk` and `Remediation` texts (`Recommendation.Text` and `Url`, and `Code.CLI`, `Terraform`, `NativeIaC`, `Other`) from the same release, written by the same script. They are Prowler's work under the Apache License 2.0, shipped unmodified with this attribution and a `notice` line in each file; empty fields become null and each field is cut at 4,000 characters. sos-app shows them in its per-control guides.
 - Prowler ships no NOTICE file at this tag.
 
-The licence text, as distributed with Prowler 5.47.0:
+The licence text, as distributed with Prowler 5.52.0:
 
 ```text
                                 Apache License
@@ -329,14 +329,14 @@ The licence terms (sections 1 to 9 and the end of terms) are identical, word for
 ## Open Policy Agent (OPA)
 
 - Project: https://github.com/open-policy-agent/opa
-- Version: 1.22.2 (git tag `v1.22.2`, commit 482d9e368c2ddfed67ced59259fa6a247bb5f1e5)
+- Version: 1.22.4 (git tag `v1.22.4`, commit ba39415db4b3c90cd68942a74b3cc2223ec2b23c)
 - Licence: Apache License 2.0
 - Copyright: none stated; the LICENSE appendix keeps the template line `Copyright {yyyy} {name of copyright owner}`
-- Used for: ScubaGoggles evaluates its Rego baselines with the bundled `opa`, and the `cloudflare` source (`src/sources/cloudflare/opa.ts`) runs `opa eval` over `iac/policy/cloudflare` when given `--tofu-state`.
-- Built from source: the runner image fetches the tag `v1.22.2` (commit 482d9e368c2ddfed67ced59259fa6a247bb5f1e5) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
+- Used for: ScubaGoggles evaluates its Rego baselines with the bundled `opa`, and the `cloudflare` source (`src/sources/cloudflare/opa.ts`) runs `opa eval` over the Rego policies given with `--policy` (or `./opa-policies`) when given `--tofu-state`.
+- Built from source: the runner image fetches the tag `v1.22.4` (commit ba39415db4b3c90cd68942a74b3cc2223ec2b23c) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
 - OPA ships no NOTICE file at this tag.
 
-The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v1.22.2` differs only in its appendix template.
+The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v1.22.4` differs only in its appendix template.
 
 ## ScubaGoggles
 

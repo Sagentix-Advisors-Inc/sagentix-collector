@@ -4,7 +4,7 @@
 import type { OptionValue, Result, Source, SourceContext } from "../types.ts";
 import { ACCOUNT_CHECKS, DEFAULT_MAX_SUPER_ADMINS, accountChecks, accountSkipped } from "./cloudflare/account.ts";
 import { TOKEN_ENV, fetchCloudflareApi, getAll, isObj, str, why, type CloudflareApi } from "./cloudflare/api.ts";
-import { DEFAULT_POLICY_DIR, OPA_CHECKS, opaChecks, spawnOpa } from "./cloudflare/opa.ts";
+import { OPA_CHECKS, opaChecks, spawnOpa } from "./cloudflare/opa.ts";
 import { ZONE_CHECKS, zoneChecks, zoneSkipped } from "./cloudflare/zone.ts";
 
 const list = (v: OptionValue): string[] => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
@@ -54,7 +54,7 @@ export const cloudflare: Source = {
     zone: { type: "string", multiple: true, help: "Cloudflare zone id; default: every zone the token can list" },
     "max-super-admins": { type: "string", help: `members allowed to hold Super Administrator (default ${DEFAULT_MAX_SUPER_ADMINS})` },
     "tofu-state": { type: "string", help: "`tofu show -json` output, evaluated with the OPA policies" },
-    policy: { type: "string", help: "Rego policy directory (default ../iac/policy/cloudflare)" },
+    policy: { type: "string", help: "Rego policy directory from Sagentix (default ./opa-policies; skipped when absent)" },
   },
   emits: [...new Set([...[...ZONE_CHECKS, ...ACCOUNT_CHECKS].map((c) => `cloudflare.${c}`), ...OPA_CHECKS])],
   describe(opts) {
@@ -71,7 +71,7 @@ export const cloudflare: Source = {
     const api = ctx.clients.cloudflare !== undefined ? ctx.clients.cloudflare : token ? fetchCloudflareApi(token) : null;
     const opa = ctx.clients.opa ?? spawnOpa(ctx.env);
     const state = typeof ctx.opts["tofu-state"] === "string" ? ctx.opts["tofu-state"] : undefined;
-    const policy = typeof ctx.opts.policy === "string" ? ctx.opts.policy : DEFAULT_POLICY_DIR;
+    const policy = typeof ctx.opts.policy === "string" ? ctx.opts.policy : undefined;
     return [...(await apiChecks(api, ctx)), ...(await opaChecks(opa, policy, state))];
   },
 };

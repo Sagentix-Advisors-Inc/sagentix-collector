@@ -81,6 +81,18 @@
    "title": "Every enabled member account has a strong method registered and is in scope of an MFA requirement",
    "scope": "Per account, from the registration report (isMfaCapable: a strong method allowed by the authentication methods policy; SMS and voice count, as Microsoft counts them) and from coverage: security defaults, or an enabled Conditional Access policy for all apps without risk, location, platform or client-app conditions that makes MFA mandatory (mfa or an MFA authentication strength, no other control under OR), with included and excluded users, groups (transitive) and roles (active assignments) resolved to accounts. A policy whose exclusions cannot be resolved is not credited. Guests and disabled accounts are counted, not judged; --entra-mfa-exempt names break-glass accounts, listed by object id. Needs Entra ID P1 or P2; skipped without the report. Excluded applications and PIM-eligible role holders are not judged.",
    "evidenceType": "Report"
+  },
+  {
+   "id": "entra.ca_compliant_device",
+   "title": "Conditional Access requires a compliant or hybrid-joined device for all users and apps",
+   "scope": "Enabled policies for all users and all apps whose grant needs compliantDevice or domainJoinedDevice under AND, or alone; exclusions are counted. Needs Entra ID P1.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "entra.idle_session_timeout",
+   "title": "Web sessions sign out after the allowed idle time",
+   "scope": "The tenant's default activity-based timeout policy (Microsoft 365 web apps); at most --entra-idle-minutes (default 60, a Sagentix default).",
+   "evidenceType": "Configuration"
   }
  ]
 }

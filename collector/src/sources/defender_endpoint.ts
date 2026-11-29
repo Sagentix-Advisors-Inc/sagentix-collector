@@ -46,7 +46,7 @@
 
 import type { Result, Source, SourceContext } from "../types.ts";
 import { entraFromEnv } from "./entra.ts";
-import { Emitter, enc, firstIds, intOpt, isObj, ok, realSleep, redact, str, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead } from "./readonly_http.ts";
+import { odataNext, odataValues, Emitter, enc, firstIds, intOpt, isObj, ok, realSleep, redact, str, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead } from "./readonly_http.ts";
 import { ageDays, deviceResource, posInt } from "./device_common.ts";
 
 export const DEFENDER_BASE = "https://api.security.microsoft.com";
@@ -60,28 +60,32 @@ type C = (typeof DEFENDER_CHECKS)[number];
 const MACHINE_CHECKS = ["device_onboarded", "sensor_healthy", "high_exposure_devices"] as const;
 const AV_CHECKS = ["av_active_mode", "av_signatures_current"] as const;
 
-export const DEFAULTS = { seenDays: 14, maxExposure: 0, maxDevices: 10_000 } as const;
+/** maxDevices was 10,000 (one page) before W4-05: a tenant past it had machines unseen. 100,000 is ten pages of the
+ *  largest $top, inside the 100 calls a minute get-machines allows. */
+export const DEFAULTS = { seenDays: 14, maxExposure: 0, maxDevices: 100_000 } as const;
+/** Pages read at most from one list, whatever the item cap. */
+export const MAX_PAGES = 1000;
 /** The largest $top the list APIs accept. */
 export const PAGE_MAX = 10_000;
 /** Rows of critical vulnerabilities read at most (one row per device, CVE and software). */
 export const MAX_VULN_ROWS = 200_000;
 const TAMPER = /\btamper protection\b/i;
 
-const nextLink = (r: HttpResponse) => (isObj(r.body) ? str(r.body["@odata.nextLink"]) : undefined);
-const values = (b: unknown) => (isObj(b) && Array.isArray(b.value) ? b.value : undefined);
+const nextLink = odataNext;
+const values = odataValues;
 
 /**
  * Every item of a list, at most `maxItems`. Follows @odata.nextLink when the API gives one (deviceavinfo), else
  * pages with $top and $skip while a page comes back full (machines, vulnerabilities, recommendations).
  */
-export async function pages(api: RestApi, path: string, pageSize: number, maxItems: number, emptyOn404 = false):
+export async function pages(api: RestApi, path: string, pageSize: number, maxItems: number, emptyOn404 = false, maxPages = MAX_PAGES):
   Promise<{ items: Obj[]; truncated: boolean } | { error: HttpResponse }> {
   const size = Math.max(1, Math.min(PAGE_MAX, pageSize, maxItems));
   const at = (skip: number) => `${path}${path.includes("?") ? "&" : "?"}$top=${size}&$skip=${skip}`;
   const out: Obj[] = [];
   let url: string | undefined = at(0), skip = 0;
   for (let page = 0; url; page++) {
-    if (page >= 1000) return { items: out, truncated: true };
+    if (page >= maxPages) return { items: out, truncated: true };
     const r = await api.get(url);
     if (emptyOn404 && page === 0 && r.status === 404) return { items: [], truncated: false };
     const got = ok(r) ? values(r.body) : undefined;
@@ -113,6 +117,8 @@ const SENSOR_BAD = new Set(["inactive", "impairedcommunication", "nosensordata",
 const low = (v: unknown) => String(v ?? "").toLowerCase();
 const onboarding = (m: Obj) => str(m.onboardingStatus) ?? str(m.onboardingstatus);
 const devRes = (id: unknown) => deviceResource("defender device", id, undefined);
+const truncNote = (what: string, n: number, cap: number) =>
+  `the ${what} list stopped at ${n} row(s) with an @odata.nextLink or a full page still left (--defender-max-devices ${cap}); the devices past it are not judged`;
 
 export async function defenderChecks(api: RestApi, tenant: string, o: DefenderOptions, now: Date): Promise<Result[]> {
   const out = new Emitter<C>("defender_endpoint", `defender tenant ${tenant}`);
@@ -151,6 +157,8 @@ export async function defenderChecks(api: RestApi, tenant: string, o: DefenderOp
       else out.add("high_exposure_devices", mR.truncated ? "skipped" : "pass", `${n}; ${onboarded.length - known} report no level${mR.truncated ? `; the machine list was capped at ${o.maxDevices}, so the count is incomplete` : ""}`);
     }
     stampRead(out.results, fromM, listRead(mR));   // a capped machine list leaves machines unseen
+    // The machines never read are not judged: one explicit skipped result each check says so (W4-05).
+    if (mR.truncated) for (const c of ["device_onboarded", "sensor_healthy"] as const) out.add(c, "skipped", truncNote("machine", mR.items.length, o.maxDevices), out.resource, { ...listRead(mR) });
   }
 
   // Antivirus health, one result per machine (the export holds one row per machine and state; the latest wins).
@@ -182,6 +190,7 @@ export async function defenderChecks(api: RestApi, tenant: string, o: DefenderOp
       else out.add("av_signatures_current", "skipped", `${seen}, which does not show whether they are current${where}`, res);
     }
     stampRead(out.results, fromA, listRead(aR));
+    if (aR.truncated) for (const c of AV_CHECKS) out.add(c, "skipped", truncNote("antivirus health", aR.items.length, o.maxDevices), out.resource, { ...listRead(aR) });
   }
 
   // Devices with at least one critical vulnerability.

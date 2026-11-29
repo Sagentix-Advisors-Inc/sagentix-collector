@@ -13,8 +13,9 @@ the one installed, raised to the largest such version when several advisories hi
 the file stay (build_go_engine.sh skips a line the release has caught up with); a line only ever moves up. A `stdlib`
 finding is the Go toolchain's: it is reported and left to the `go` engine in update_engines.py.
 
-Python: the same for packages in the image's Python environments, one line `<package> <version>`, applied by the
-Dockerfile to each environment that has the package (pip check must still pass).
+Python: the same for packages in the image's Python environments, one line `<package> <version>`. lock_python.py
+resolves each floor into the hash-pinned lock of every environment that has the package, and names on the lock's
+`# held:` line a floor the engine's own pins refuse; run it after this script.
 
 Anything Trivy calls fixed that a floor cannot reach (a module whose fix needs a major version, a build that breaks)
 goes in trivyignore.yaml by hand, with a statement and an expiry no more than 30 days out.
@@ -33,7 +34,7 @@ GO_HEADER = """# Go module floors for the engines built from source (collector/r
 # <binary> <module> <minimum version> [advisories]. Written by go_fixes.py from a Trivy scan; a line only moves up.
 # A line whose last word is companion-of-<module> was added by hand: that module's floor breaks the build without it.
 """
-PY_HEADER = """# Python package floors for the runner image's environments (collector/runner/Dockerfile).
+PY_HEADER = """# Python package floors for the runner image's environments, resolved into python-locks/ by lock_python.py.
 # <package> <minimum version> [advisories]. Written by go_fixes.py from a Trivy scan; a line only moves up.
 """
 

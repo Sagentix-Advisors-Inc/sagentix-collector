@@ -10,6 +10,12 @@
    "title": "No critical or high vulnerability whose fix has been available longer than the allowed days",
    "scope": "Packages in the scanned image, directory or SBOM; the fix date is the vulnerability feed's, not when the customer learned of it.",
    "evidenceType": "Report"
+  },
+  {
+   "id": "grype.db_current",
+   "title": "The vulnerability database was at most 5 days old when the scan ran",
+   "scope": "descriptor.db built time (descriptor.db.status from Grype 0.90) against the report's time; --grype-db-max-age-days, default 5 (Grype's own default).",
+   "evidenceType": "Report"
   }
  ]
 }

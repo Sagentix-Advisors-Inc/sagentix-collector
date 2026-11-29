@@ -3,6 +3,7 @@
 // a test that fails if a known secret reaches stdout, stderr, the payload or the run report.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -122,9 +123,14 @@ test("REST retries: 503 twice then 200; a third 503 gives up; Retry-After is hon
   const waits: number[] = [];
   const answers = (list: (HttpResponse | Error)[]) => { let i = 0; return { get: async () => { const a = list[Math.min(i++, list.length - 1)]; if (a instanceof Error) throw a; return a; } }; };
   const r = (status: number, headers: Record<string, string> = {}): HttpResponse => ({ status, headers, body: {} });
-  let api = restRetry(answers([r(503, { "retry-after": "3" }), r(502), r(200)]), async (ms) => { waits.push(ms); });
+  let api = restRetry(answers([r(503, { "retry-after": "3" }), r(502), r(200)]), async (ms) => { waits.push(ms); }, { random: () => 0.999999 });
   assert.equal((await api.get("/x")).status, 200);
   assert.deepEqual(waits, [3000, 2000]);
+  // The computed step is jittered within its upper half (W4-05); Retry-After is kept as given.
+  waits.length = 0;
+  api = restRetry(answers([r(503, { "retry-after": "3" }), r(502), r(200)]), async (ms) => { waits.push(ms); }, { random: () => 0 });
+  await api.get("/x");
+  assert.deepEqual(waits, [3000, 1000]);
   api = restRetry(answers([r(503), r(503), r(503), r(200)]), async () => {});
   assert.equal((await api.get("/x")).status, 503, "two transient retries, then the 503 is the answer");
   api = restRetry(answers([new Error("ECONNRESET"), r(200)]), async () => {});
@@ -246,10 +252,14 @@ test("doctor: every source passes against the recorded replies, and nothing is s
   assert.equal(r.posts, 0, "no push");
   assert.equal(r.channel, 0, "no check-in, no report sent");
   assert.ok(!existsSync(join(r.dir, REPORT_FILE)), "no run report written");
-  assert.match(r.stdout, /^collector doctor: 43 source\(s\); read-only checks, nothing collected or sent/);
+  assert.match(r.stdout, /^collector doctor: 45 source\(s\); read-only checks, nothing collected or sent/);
   assert.doesNotMatch(r.stdout, /\bFAIL\b/);
   assert.match(r.stdout, /okta\n  PASS  credentials +OKTA_DOMAIN/);
-  assert.match(r.stdout, /doctor: \d+ passed, 0 failed, 1 skipped; ready for `collector run`/);
+  // Least privilege (W4-04): the recorded setup uses a domain-wide delegation key and a full_access Resend key, and the
+  // doctor says a narrower credential would do, without failing.
+  assert.match(r.stdout, /google_workspace\n(  [^\n]*\n|        [^\n]*\n)*  WARN  least privilege +GOOGLE_SA_KEY_FILE is a service-account JSON key with domain-wide delegation/);
+  assert.match(r.stdout, /resend\n(  [^\n]*\n|        [^\n]*\n)*  WARN  least privilege +RESEND_API_KEY is a full_access key[^\n]*api-keys\/create-api-key[^\n]*\n +fix: for the domain check alone, remove RESEND_API_KEY and give --resend-domain/);
+  assert.match(r.stdout, /doctor: \d+ passed, 0 failed, 1 skipped, 2 warning\(s\) \(narrower credentials would do\); ready for `collector run`/);
   for (const name of s.sources) assert.match(r.stdout, new RegExp(`^${name}$`, "m"));
 });
 
@@ -350,16 +360,21 @@ test("parseOcsfFile gives exactly parseOcsf's results on the recorded Prowler ou
   const known = new Set([...loadCatalog().values()].filter((c) => c.source === "prowler").map((c) => c.id));
   const a = parseOcsf(readFileSync(file, "utf8"), "aws", known);
   const b = await parseOcsfFile(file, "aws", known);
+  // The file read is bound by its SHA-256 (W4-05), computed on the stream; otherwise the two agree exactly.
+  const bytes = readFileSync(file);
+  assert.deepEqual(b.summary.report, { file: "prowler_aws.ocsf.json", sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.byteLength });
+  delete b.summary.report;
   assert.deepEqual(b, a);
   assert.ok(a.results.length > 0);
 });
 
-test("a merged Prowler result keeps the first 1,000 characters of its details exactly, however many findings merge", () => {
+test("a merged Prowler result starts with its failing count, then keeps its details up to 1,000 characters, however many findings merge", () => {
   const f = (i: number) => ({ metadata: { event_code: "iam_root_mfa_enabled" }, status_code: "FAIL", status_detail: `finding ${i} ${"z".repeat(90)}`,
     resources: [{ uid: "arn:aws:iam::1:root" }], cloud: { account: { uid: "1" } }, unmapped: { provider: "aws" } });
   const many = Array.from({ length: 500 }, (_, i) => f(i));
   const { results } = parseOcsf(JSON.stringify(many), "aws", new Set(["prowler.aws.iam_root_mfa_enabled"]));
-  const want = many.map((x) => x.status_detail).join(" | ").slice(0, 1000);
+  // The count comes first (W4-05), so the cut never hides how many findings failed.
+  const want = `500 of 500 findings on this resource failed: ${many.map((x) => x.status_detail).join(" | ")}`.slice(0, 1000);
   assert.equal(results.length, 1);
   assert.equal(results[0].detail, want);
 });
