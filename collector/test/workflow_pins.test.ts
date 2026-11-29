@@ -47,13 +47,16 @@ test("workflow pins: the top-level token must be read-only", () => {
   assert.match(pins.checkPermissions(`${head}permissions:\n  contents: write\njobs: {}\n`)[0], /contents: write/);
 });
 
-test("release workflow: cosign signs the image digest and the npm files, Trivy writes a CycloneDX 1.6 SBOM, SLSA v1", () => {
+test("release workflow: cosign signs the image digest and the npm files, Trivy writes a CycloneDX 1.7 SBOM, SLSA v1", () => {
   const wf = read(".github/workflows/collector-release.yml");
   assert.match(wf, /sigstore\/cosign-installer@[0-9a-f]{40} # v\d/);
   assert.match(wf, /cosign sign --yes "\$IMAGE@\$DIGEST"/);
   assert.match(wf, /cosign attest --yes --type cyclonedx --predicate "\$RUNNER_TEMP\/collector-runner\.cdx\.json" "\$IMAGE@\$DIGEST"/);
   assert.match(wf, /cosign sign-blob --yes --bundle "\$f\.sigstore\.json" "\$f"/);
   assert.match(wf, /trivy" image --format cyclonedx --output "\$RUNNER_TEMP\/collector-runner\.cdx\.json"/);
+  assert.match(wf, /\[ "\$v" = "1\.7" \]/);
+  // actions/attest refuses a CycloneDX file without serialNumber, which --output-reproducible leaves out (2026-11-29).
+  assert.match(wf, /jq --arg s "\$serial" '\.serialNumber = \$s'/);
   assert.match(wf, /provenance: mode=max,version=v1/);
   assert.match(wf, /actions\/attest-build-provenance@[0-9a-f]{40} # v4\.2\.2\n\s+with:\n\s+subject-path:/);
   assert.match(wf, /sbom-path: \$\{\{ runner\.temp \}\}\/collector-npm\.cdx\.json/);

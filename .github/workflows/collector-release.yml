@@ -4,7 +4,7 @@
 #            tarball and the SBOM with keyless Sigstore cosign and attests both (SLSA v1.0 provenance, SBOM), then
 #            `npm stage publish --provenance` through npm trusted publishing (OIDC; no npm token is stored); the
 #            version goes live only when a maintainer approves it with 2FA (`npm stage approve`, collector/RELEASING.md).
-#   runner   builds collector/runner/Dockerfile for linux/amd64, scans it, writes its CycloneDX 1.6 SBOM with Trivy, and
+#   runner   builds collector/runner/Dockerfile for linux/amd64, scans it, writes its CycloneDX 1.7 SBOM with Trivy, and
 #            pushes it to GHCR with BuildKit's SLSA v1 provenance (mode=max) and SBOM attached; then cosign signs the
 #            pushed @sha256 digest and attaches the SBOM as a signed attestation, beside GitHub's build attestation.
 #   channel  (post_channel) signs the release target with the `release` environment's key and posts it to sos-app,
@@ -274,7 +274,8 @@ jobs:
         run: |
           "$RUNNER_TEMP/trivy" image --format cyclonedx --output "$RUNNER_TEMP/collector-runner.cdx.json" sagentix-collector-runner:scan
           v="$(jq -r .specVersion "$RUNNER_TEMP/collector-runner.cdx.json")"
-          [ "$v" = "1.6" ] || { echo "::error::Trivy wrote CycloneDX $v, the release needs 1.6"; exit 1; }
+          # The spec version Trivy 0.76.0 writes (seen 2026-11-29, run 46312663873); a Trivy bump that changes it fails here.
+          [ "$v" = "1.7" ] || { echo "::error::Trivy wrote CycloneDX $v, the release expects 1.7"; exit 1; }
           echo "components: $(jq '.components | length' "$RUNNER_TEMP/collector-runner.cdx.json")"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with: { name: collector-runner-sbom, path: "${{ runner.temp }}/collector-runner.cdx.json", retention-days: 400 }
@@ -341,7 +342,7 @@ jobs:
             echo "### Runner image"
             echo "tags: ${{ steps.meta.outputs.tags }}"
             echo "digest: ${DIGEST:-not pushed}; pushed: $PUSHED"
-            echo "BuildKit SLSA v1 provenance (mode=max) and SBOM attached to the image index; Trivy CycloneDX 1.6 SBOM kept as an artifact."
+            echo "BuildKit SLSA v1 provenance (mode=max) and SBOM attached to the image index; Trivy CycloneDX 1.7 SBOM kept as an artifact."
             [ "$PRIVATE_REPO" = "true" ] && echo "GitHub attestations and cosign signature skipped: private repository (needs the public mirror)."
             true
           } >> "$GITHUB_STEP_SUMMARY"
