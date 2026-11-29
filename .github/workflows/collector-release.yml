@@ -112,6 +112,14 @@ jobs:
             --output-reproducible --validate --output-file "$RUNNER_TEMP/collector-npm.cdx.json"
           rm -rf node_modules package-lock.json
           test "$(jq -r .specVersion "$RUNNER_TEMP/collector-npm.cdx.json")" = "1.6"
+          # --output-reproducible leaves out serialNumber, and actions/attest refuses a CycloneDX file without one
+          # ("Unsupported SBOM format", run 46306798163, 2026-11-29). A UUID taken from the tarball's SHA-256 keeps the
+          # SBOM reproducible: the same tarball always gets the same serial number.
+          h="$(sha256sum "$RUNNER_TEMP"/*.tgz | cut -c1-32)"
+          serial="urn:uuid:${h:0:8}-${h:8:4}-5${h:13:3}-8${h:17:3}-${h:20:12}"
+          jq --arg s "$serial" '.serialNumber = $s' "$RUNNER_TEMP/collector-npm.cdx.json" > "$RUNNER_TEMP/sbom.tmp"
+          mv "$RUNNER_TEMP/sbom.tmp" "$RUNNER_TEMP/collector-npm.cdx.json"
+          test "$(jq -r .serialNumber "$RUNNER_TEMP/collector-npm.cdx.json")" = "$serial"
           sha256sum "$RUNNER_TEMP/collector-npm.cdx.json" "$RUNNER_TEMP"/*.tgz | tee "$RUNNER_TEMP/SHA256SUMS"
       # Signing and attesting run only for a real publish from the public mirror (the header says why).
       - name: Is this a signed release?

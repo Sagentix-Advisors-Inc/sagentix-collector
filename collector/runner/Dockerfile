@@ -210,6 +210,15 @@ RUN for env in prowler scubagoggles checkov; do \
     done
 
 FROM ${PYTHON_IMAGE}
+# One exception to "fixes arrive by moving a digest" (Stéphane, 2026-11-29, collector 0.5.3): Debian published fixes for
+# PAM (CVE-2025-6020, CVE-2024-22365), zstd (CVE-2026-124851) and zlib (CVE-2026-85091, CVE-2026-27171) before
+# python:3.13-slim-bookworm was rebuilt, so the image gate failed with every digest current. These named packages only
+# are raised to bookworm-security's versions. Remove this RUN once `update_engines.py bases` moves PYTHON_IMAGE to a
+# digest that already carries them (Trivy then finds nothing for these packages without it).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+       libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=python /opt/prowler/ /opt/prowler/
 COPY --from=python /opt/scubagoggles/ /opt/scubagoggles/
 COPY --from=python /opt/checkov/ /opt/checkov/
