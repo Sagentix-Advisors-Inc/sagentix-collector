@@ -15,7 +15,7 @@
 //
 // It never publishes. The workflow runs `npm stage publish --provenance` on build/ after its own checks; provenance is on
 // in the manifest only for a run from the public mirror (scripts/publish-config.mjs).
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,8 +35,12 @@ copy("collector/THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md");
 copy("collector/LICENSE", "LICENSE");
 copy("collector/NOTICE", "NOTICE");
 // Licensed content (ADR 0007): the package must hold no fingerprint of the CSA pack or its canary; the checker and the
-// hash sets stay in the private tree.
-execFileSync(process.execPath, [join(repo, "apps/sos-app/scripts/licensed_fingerprints.mjs"), "scan", out], { stdio: "inherit" });
+// hash sets stay in the private tree. The public mirror has neither: sync-public-repo.sh ran the same scan over every file
+// before the mirror commit, and the package is built only from those files (found on the first mirror release, 0.5.3).
+const scanner = join(repo, "apps/sos-app/scripts/licensed_fingerprints.mjs");
+if (existsSync(scanner)) execFileSync(process.execPath, [scanner, "scan", out], { stdio: "inherit" });
+else if (process.env.PACKAGE_SOURCE_PUBLIC === "true") console.log("licensed fingerprints: scanned by sync-public-repo.sh before the mirror commit");
+else throw new Error(`licensed fingerprint scanner missing: ${scanner}`);
 
 const pkg = JSON.parse(readFileSync(join(here, "package.json"), "utf8"));
 // The repository runs the .ts files through Node's type stripping, hence its own "node": ">=24". The package is
