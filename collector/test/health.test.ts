@@ -180,6 +180,40 @@ test("status: healthy, degraded, failing, unconfigured and skipped", () => {
   assert.equal(statusOf(rep({ skipped: 3 }), [cfg]), "unconfigured");
   assert.equal(statusOf(rep({ skipped: 3 }), []), "unconfigured");
   assert.equal(statusOf(rep(), []), "skipped");
+  // Not bought (2026-11-29): Entra's report without P1, GitHub code scanning off. Healthy if something was read.
+  const lic = classify(undefined, { source: "entra", status: 403, message: "HTTP 403: Tenant is not a B2C tenant and doesn't have premium license" });
+  const off = classify(undefined, { source: "github", status: 403, message: "Code scanning is not enabled for this repository." });
+  assert.deepEqual([lic.code, off.code], ["LICENSE_REQUIRED", "FEATURE_NOT_ENABLED"]);
+  assert.equal(statusOf(rep({ pass: 4, skipped: 6 }), [lic]), "healthy");
+  assert.equal(statusOf(rep({ pass: 29, fail: 13, skipped: 10 }), [off]), "healthy");
+  assert.equal(statusOf(rep({ pass: 4 }), [lic, perm]), "degraded");
+  assert.equal(statusOf(rep({ skipped: 3 }), [lic]), "failing");
+});
+
+test("a 410 the source recovers from is no retirement: IAM's credential report answers 410 until it is generated (2026-11-29)", async () => {
+  const rec = new RunRecorder(() => NOW);
+  let made = false;
+  const restore = fakeNet((url) => {
+    if (url.includes("Action=GenerateCredentialReport")) { made = true; return jsonRes(200, {}); }
+    if (url.includes("Action=GetCredentialReport")) return made ? jsonRes(200, {}) : jsonRes(410, { code: "ReportNotPresent" });
+    if (url.includes("/gone")) return jsonRes(410, {});
+    return jsonRes(200, {});
+  });
+  const get = "https://iam.amazonaws.com/?Action=GetCredentialReport&Version=2010-05-08";
+  try {
+    await rec.source("aws", async () => { await fetch(get); await fetch("https://iam.amazonaws.com/?Action=GenerateCredentialReport&Version=2010-05-08"); await fetch(get); });
+    // A 410 that never recovers is still a retirement, beside a recovered one on the same host.
+    await rec.source("okta", async () => { await fetch("https://acme.okta.com/gone"); await fetch("https://acme.okta.com/gone"); });
+  } finally { restore(); }
+  for (const name of ["aws", "okta"]) rec.sources.find((s) => s.name === name)!.pass = 1;
+  const [aws, okta] = sourceHealth(rec, ["aws", "okta"], [], NOW);
+  assert.equal(aws.status, "healthy");
+  assert.equal(aws.error, undefined);
+  assert.deepEqual(aws.httpErrors, { "410": 1 });
+  assert.deepEqual(rec.sources.find((s) => s.name === "aws")!.warnings, []);
+  assert.equal(okta.status, "degraded");
+  assert.equal(okta.error!.code, "API_CHANGED");
+  assert.deepEqual(rec.sources.find((s) => s.name === "okta")!.warnings, ["provider endpoint gone (HTTP 410): GET acme.okta.com/gone"]);
 });
 
 test("sourceHealth: diagnostics from a throw, refused calls and deprecations; lastSuccessAt carried; the report entry gains v2 fields", async () => {

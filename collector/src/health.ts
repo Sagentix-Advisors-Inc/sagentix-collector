@@ -125,12 +125,20 @@ export function diagnosticsOf(rec: RunRecorder, report: SourceReport, results: r
   return dedupe(out);
 }
 
-/** healthy: read and nothing went wrong; degraded: read, with faults; failing: threw, or faults and nothing read;
- *  unconfigured: nothing could be read and nothing was refused (no credential, no input); skipped: nothing at all. */
+/** Refusals for a licence or feature the customer has not bought (Stéphane, 2026-11-29, collector 0.5.4): the check is
+ *  skipped and counts neither way, and nothing is broken, so they leave a connector that read something healthy. The
+ *  diagnostic stays in the report, so the Fleet still names the reason. A connector that read nothing still fails. */
+export const NOT_BOUGHT: ReadonlySet<string> = new Set(["LICENSE_REQUIRED", "FEATURE_NOT_ENABLED"]);
+
+/** healthy: read and nothing went wrong (or only refused what was not bought); degraded: read, with faults; failing:
+ *  threw, or faults and nothing read; unconfigured: nothing could be read and nothing was refused (no credential, no
+ *  input); skipped: nothing at all. */
 export function statusOf(report: SourceReport, diagnostics: readonly Diagnostic[]): ConnectorStatus {
   const judged = report.pass + report.fail;
   if (report.error) return "failing";
-  if (diagnostics.some((d) => d.code !== "CONFIG_INVALID")) return judged > 0 ? "degraded" : "failing";
+  const faults = diagnostics.filter((d) => d.code !== "CONFIG_INVALID");
+  if (faults.some((d) => !NOT_BOUGHT.has(d.code))) return judged > 0 ? "degraded" : "failing";
+  if (faults.length && judged === 0) return "failing";
   if (judged > 0) return "healthy";
   return report.skipped > 0 ? "unconfigured" : "skipped";
 }

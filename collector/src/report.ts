@@ -293,11 +293,28 @@ export class RunRecorder {
       const list = this.failures.get(source) ?? [];
       if (list.length < MAX_FAILURES) list.push({ method, url, status, timedOut, deprecated: !!(dep || sun) });
       this.failures.set(source, list);
-    }
+    } else this.recovered(source, method, url, host, path);
     this.options.onCall?.({ source, method, host, path, status, ms: Math.round(ms), ...(error ? { error } : {}) });
   }
 
   callList(): CallReport[] { return [...this.calls.values()]; }
+
+  /**
+   * A 410 the source recovered from is not a retirement (2026-11-29): IAM answers GetCredentialReport with 410
+   * ReportNotPresent or ReportExpired until GenerateCredentialReport has run, and the same call then succeeds. When a
+   * call succeeds, earlier plain 410s of the same method and URL leave the failures, and the "endpoint gone" warning
+   * goes too unless another 410 on that endpoint remains. A Deprecation or Sunset header is never forgiven.
+   */
+  private recovered(source: string, method: string, url: string, host: string, path: string): void {
+    const list = this.failures.get(source);
+    if (!list?.some((f) => f.status === 410 && !f.deprecated && f.method === method && f.url === url)) return;
+    const left = list.filter((f) => !(f.status === 410 && !f.deprecated && f.method === method && f.url === url));
+    this.failures.set(source, left);
+    const where = (f: CallFailure) => { try { const u = new URL(f.url); return `${u.host}${templatePath(u.pathname)}`; } catch { return f.url; } };
+    if (left.some((f) => f.status === 410 && f.method === method && where(f) === `${host}${path}`)) return;
+    const s = this.sources.find((x) => x.name === source);
+    if (s) s.warnings = s.warnings.filter((w) => w !== `provider endpoint gone (HTTP 410): ${method} ${host}${path}`);
+  }
 
   /** A warning in the source's own list, once per endpoint: the provider retires (410) or plans to retire it. */
   deprecated(source: string, method: string, url: string, status: number, sunset: string | null): void {
