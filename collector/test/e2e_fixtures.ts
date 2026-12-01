@@ -126,8 +126,13 @@ function reports(dir: string): Record<string, OptionValue> {
       `<tag name="HOST_END_TIMESTAMP">${ts}</tag><tag name="host-ip">${ip}</tag><tag name="host-fqdn">${fqdn}</tag></HostProperties>` +
       `<ReportItem port="0" svc_name="general" protocol="tcp" severity="0" pluginID="19506" pluginName="Nessus Scan Information" pluginFamily="Settings"><plugin_output>Credentialed checks : yes\n</plugin_output></ReportItem></ReportHost>`; }).join("") +
     `</Report></NessusClientData_v2>`;
+  const logcorrelation = { schema: "sagentix-log-correlation/1", generatedAt: daysAgo(0.25), window: { from: daysAgo(2.25), to: daysAgo(0.25) },
+    sources: [{ id: "cloudflare_audit", status: "ok", events: 196 }, { id: "github_org_audit_log", status: "unavailable", reason: "GitHub Free", explained: true }],
+    flags: [{ id: "f1", category: "deploy", severity: "high", at: daysAgo(1), status: "explained" },
+      { id: "f2", category: "key_rotation", severity: "medium", at: daysAgo(0.5), status: "unexplained" }], timeline: [] };
   const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
   return {
+    "logcorrelation-report": json(dir, "logcorrelation.json", logcorrelation),
     "cinc-report": json(dir, "stig.json", inspec),
     "kubescape-report": json(dir, "kubescape.json", kubescape),
     "checkov-report": json(dir, "checkov.json", ck([rec("CKV_AWS_3", "PASSED", "aws_ebs_volume.data"), rec("CKV_AWS_24", "FAILED", "aws_security_group.a")])),
@@ -205,6 +210,6 @@ export function e2eSetup(o: { latencyMs?: number } = {}): E2eSetup {
   Object.assign(opts, { "azure-min-secure-score": "70", "gcp-project": [GCP_PROJECT], ...JIRA_OPTS,
     "web-url": URL_, "web-proof": `${HOST}=${TOKEN}`, "web-privacy-url": PRIVACY, "web-delay-ms": "200" }, reports(dir));
   sources.push("bamboohr", "rippling", "gusto", "cloudflare", "aws", "azure", "gcp", "jira", "lms", "prowler", "scubagoggles", "scubagear",
-    "trivy", "grype", "syft", "gitleaks", "scorecard", "stig", "kubescape", "checkov", "vulnscan", "macos", "windows", "web");
+    "trivy", "grype", "syft", "gitleaks", "scorecard", "stig", "kubescape", "checkov", "vulnscan", "logcorrelation", "macos", "windows", "web");
   return { args: ["--endpoint", ENDPOINT, "--source", sources.join(","), ...toArgs(opts)], clients, env, dir, sources, calls };
 }

@@ -415,6 +415,7 @@ export const PROBES: Record<string, Probe> = {
   syft: files(["sbom-file"]),
   gitleaks: files(["gitleaks-report"]),
   scorecard: files(["scorecard-result"]),
+  logcorrelation: files(["logcorrelation-report"]),
   kubescape: files(["kubescape-report"]),
   checkov: files(["checkov-report"]),
   vulnscan: files(["vulnscan-report"], ["vulnscan-inventory"]),

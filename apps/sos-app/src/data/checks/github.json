@@ -8,7 +8,9 @@
   "Repository: Administration (read)",
   "Repository: Contents (read)",
   "Repository: Dependabot alerts (read)",
-  "Repository: Code scanning alerts (read)"
+  "Repository: Code scanning alerts (read)",
+  "Repository: Actions (read)",
+  "Repository: Secret scanning alerts (read)"
  ],
  "checks": [
   {
@@ -142,6 +144,24 @@
    "title": "The repository has a security policy (SECURITY.md)",
    "scope": "SECURITY.md at the root, docs/ or .github/, or the owner's default in its .github repository; that the file exists, not what it says.",
    "evidenceType": "Policy"
+  },
+  {
+   "id": "github.dependabot_security_updates",
+   "title": "Dependabot security updates are on (fix pull requests opened automatically)",
+   "scope": "security_and_analysis.dependabot_security_updates on the repository, shown to repository admins and organization owners; whether the pull requests are merged is not judged. Source: docs.github.com/rest/repos/repos#get-a-repository (read 2026-11-30).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "github.secret_scanning_no_open_alerts",
+   "title": "The repository has no open secret scanning alert",
+   "scope": "Open alerts counted by number and secret type, asked with hide_secret=true so no secret value is read; skipped where secret scanning is off. Needs Secret scanning alerts (read) and a repository admin. Source: docs.github.com/rest/secret-scanning/secret-scanning (read 2026-11-30).",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "github.environment_protection",
+   "title": "Production deployments go through a protected environment, separate from test",
+   "scope": "Deployment environments named like production (prod, release, live, publish, npm) carry a protection rule (required reviewers, wait timer, custom rule) or a deployment branch policy; where one runs a system (prod, live), at least one other environment exists to try a change in first (a repository that only publishes a package is not asked for one). Judged by name; skipped without environments. Needs Actions (read). Source: docs.github.com/rest/deployments/environments (read 2026-11-30).",
+   "evidenceType": "Configuration"
   }
  ]
 }

@@ -26,6 +26,8 @@
 //   GET /repos/{o}/{r}/dependabot/alerts                    Repository: Dependabot alerts
 //   GET /repos/{o}/{r}/code-scanning/analyses               Repository: Code scanning alerts
 //   security_and_analysis on /repos/{o}/{r}                 shown to admins of the repository
+//   GET /repos/{o}/{r}/environments                         Repository: Actions (P13: listed under "Actions", read 2026-11-30)
+//   GET /repos/{o}/{r}/secret-scanning/alerts               Repository: Secret scanning alerts (P13, read 2026-11-30)
 //
 // Pages follow the Link header; a 429, or a 403 with x-ratelimit-remaining 0 or retry-after, waits
 // and retries. Personal data: counts and numeric GitHub user ids only.
@@ -46,6 +48,13 @@ export const CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEO
 export const SECURITY_PATHS = ["SECURITY.md", ".github/SECURITY.md", "docs/SECURITY.md"];
 /** The action GitHub documents for enforcing dependency review on pull requests. */
 export const DEPENDENCY_REVIEW_ACTION = "actions/dependency-review-action";
+/** A deployment environment read as production by its name (environment_protection, P13, 2026-11-30). GitHub has no
+ *  "production" flag on an environment, so the name decides; every other environment counts as a separate one. */
+export const PRODUCTION_ENV = /prod|release|live|publish|npm/i;
+/** A production-like environment that runs a system (prod, live), as against one that only publishes a package (npm,
+ *  release, publish). Only a running system needs a separate environment to try a change in first; a package release
+ *  is tried in CI (P13, 2026-11-30: the public sagentix-collector repository, whose one environment is "npm", failed). */
+export const RUNNING_ENV = /prod|live/i;
 
 export const ORG_CHECKS = [
   "org_requires_2fa", "actions_token_read_only", "actions_allowed_restricted", "org_owners_limited", "outside_collaborators", "audit_log_available",
@@ -55,6 +64,7 @@ export const REPO_CHECKS = [
   "default_branch_reviews", "default_branch_dismiss_stale", "default_branch_status_checks", "default_branch_no_force_push",
   "default_branch_signed_commits", "codeowners", "secret_scanning", "push_protection", "dependabot_alerts_enabled",
   "dependabot_aged_critical_high", "code_scanning_enabled", "code_scanning_merge_gate", "dependency_review_gate", "security_policy_present",
+  "dependabot_security_updates", "secret_scanning_no_open_alerts", "environment_protection",
 ] as const;
 type C = (typeof ORG_CHECKS)[number] | (typeof REPO_CHECKS)[number];
 
@@ -286,11 +296,20 @@ async function repoChecks(api: RestApi, full: string, o: GithubOptions, now: Dat
   // rulesets, read 2026-11-28). Classic branch protection has no such rule, so only the rulesets view decides.
   const gates = ruleOf(p.rules, "code_scanning").flatMap((x) => arr(params(x).code_scanning_tools).filter(isObj))
     .filter((t) => t.security_alerts_threshold !== "none" || t.alerts_threshold !== "none");
-  if (!p.rules) out.skip("code_scanning_merge_gate", rl, "the branch's ruleset rules", branchRes);
+  // A private repository without GitHub Code Security or Advanced Security cannot run code scanning or dependency
+  // review at all (GitHub answers 403 "Code scanning is not enabled"; "About dependency review",
+  // docs.github.com/code-security/concepts/supply-chain-security/dependency-review, read 2026-11-28). Then neither gate
+  // can exist, so both are skipped as not bought, the way Entra's premium-only checks are, never failed (P13, 2026-11-30:
+  // three private personal repositories on the Free plan failed both).
+  const unbought = repo.body.private === true ? await codeScanningUnavailable(api, rp) : undefined;
+  if (unbought) {
+    for (const c of ["code_scanning_merge_gate", "dependency_review_gate"] as const)
+      out.add(c, "skipped", `not available on this private repository: ${unbought}; code scanning and dependency review need GitHub Code Security or Advanced Security there`, branchRes);
+  } else if (!p.rules) out.skip("code_scanning_merge_gate", rl, "the branch's ruleset rules", branchRes);
   else out.add("code_scanning_merge_gate", gates.length ? "pass" : "fail",
     `${gates.length} code-scanning merge gate(s) on ${branch}${gates.length ? ` (${gates.slice(0, 5).map((t) => `${String(t.tool)}: security ${String(t.security_alerts_threshold)}, alerts ${String(t.alerts_threshold)}`).join("; ")})` : ""}; a ruleset code_scanning rule with a threshold other than "none" required (rulesets need GitHub Pro, Team or Enterprise for a private repository)`, branchRes);
 
-  await dependencyReview(api, p, branch, out, branchRes, views);
+  if (!unbought) await dependencyReview(api, p, branch, out, branchRes, views);
 
   // CODEOWNERS in one of the three places GitHub looks.
   let found: string | undefined, refused: HttpResponse | undefined;
@@ -312,11 +331,17 @@ async function repoChecks(api: RestApi, full: string, o: GithubOptions, now: Dat
 
   // Secret scanning and push protection (security_and_analysis shows to repository admins).
   const sa = isObj(repo.body.security_and_analysis) ? repo.body.security_and_analysis : undefined;
-  for (const [check, key] of [["secret_scanning", "secret_scanning"], ["push_protection", "secret_scanning_push_protection"]] as const) {
+  // dependabot_security_updates (P13, 2026-11-30) reads the same block's dependabot_security_updates.status ("Get a
+  // repository", docs.github.com/rest/repos/repos#get-a-repository, read 2026-11-30: shown to repository admins and the
+  // organization's owners and security managers); when on, Dependabot opens the pull requests that fix vulnerable dependencies.
+  for (const [check, key] of [["secret_scanning", "secret_scanning"], ["push_protection", "secret_scanning_push_protection"], ["dependabot_security_updates", "dependabot_security_updates"]] as const) {
     const st = sa && isObj(sa[key]) ? str(sa[key].status) : undefined;
     if (!st) out.add(check, "skipped", `security_and_analysis.${key} is not shown; GitHub shows it to repository admins`, res);
     else out.add(check, st === "enabled" ? "pass" : "fail", `security_and_analysis.${key}.status is ${JSON.stringify(st)}; "enabled" required`, res);
   }
+
+  await secretAlerts(api, rp, res, out);
+  await environments(api, rp, res, out);
 
   // Dependabot.
   const va = await api.get(`${rp}/vulnerability-alerts`);
@@ -340,6 +365,57 @@ async function repoChecks(api: RestApi, full: string, o: GithubOptions, now: Dat
     cs.body.length ? `code scanning analyses present; latest by ${String(isObj(cs.body[0]) && isObj(cs.body[0].tool) ? cs.body[0].tool.name : "?")} at ${String(isObj(cs.body[0]) ? cs.body[0].created_at : "?")}` : "code scanning returned no analysis", res);
   else if (cs.status === 404) out.add("code_scanning_enabled", "fail", `no code scanning analysis: ${why(cs)}`, res);
   else out.skip("code_scanning_enabled", cs, "code scanning analyses", res);
+}
+
+/** secret_scanning_no_open_alerts (P13, 2026-11-30). "List secret scanning alerts for a repository"
+ *  (docs.github.com/rest/secret-scanning/secret-scanning, API version 2026-03-10, read 2026-11-30): state open|resolved,
+ *  per_page at most 100; each alert carries the literal secret in `secret` unless hide_secret=true; the caller must
+ *  administer the repository; 404 when "Repository is public or secret scanning is disabled for the repository". The
+ *  collector asks with hide_secret=true and reads only number and secret_type, so it never holds a secret value. */
+async function secretAlerts(api: RestApi, rp: string, res: string, out: Emitter<C>): Promise<void> {
+  const c = "secret_scanning_no_open_alerts";
+  const r = await list(api, `${rp}/secret-scanning/alerts?state=open&hide_secret=true&per_page=100`, 20);
+  if ("error" in r) {
+    if (r.error.status === 404) out.add(c, "skipped", `secret scanning alerts not available: ${why(r.error)} (GitHub answers 404 when secret scanning is off for the repository)`, res);
+    else out.skip(c, r.error, "secret scanning alerts", res);
+    return;
+  }
+  const open = r.items.filter(isObj);
+  const types = [...new Set(open.map((a) => str(a.secret_type) ?? "?"))].slice(0, 5);
+  out.add(c, open.length ? "fail" : "pass",
+    `${open.length} open secret scanning alert(s)${open.length ? `${firstIds(open.map((a) => `#${String(a.number ?? "?")}`))} (types: ${types.join(", ")})` : ""}; none allowed: revoke the secret, then close the alert${r.truncated ? "; list truncated at 20 pages" : ""}`, res);
+}
+
+/** environment_protection (P13, 2026-11-30). "List environments" (docs.github.com/rest/deployments/environments, API
+ *  version 2026-03-10, read 2026-11-30): total_count and environments[], each with protection_rules[] (a wait_timer, a
+ *  reviewers list, or a custom rule) and deployment_branch_policy (null, or protected_branches / custom_branch_policies).
+ *  A private or internal repository needs GitHub Pro, Team or Enterprise for environments. Every production-like
+ *  environment (PRODUCTION_ENV, by name) must carry a protection rule or a branch policy, and at least one other
+ *  environment must exist, where a change is tried before it reaches production. */
+async function environments(api: RestApi, rp: string, res: string, out: Emitter<C>): Promise<void> {
+  const c = "environment_protection";
+  const r = await api.get(`${rp}/environments?per_page=100`);
+  if (r.status === 404) return out.add(c, "skipped", `deployment environments not available: ${why(r)} (a private repository needs GitHub Pro, Team or Enterprise for environments)`, res);
+  if (!ok(r) || !isObj(r.body)) return out.skip(c, r, "deployment environments", res);
+  const envs = arr(r.body.environments).filter(isObj);
+  if (!envs.length) return out.add(c, "skipped", "the repository has no deployment environment, so nothing deploys through one", res);
+  const prod = envs.filter((e) => PRODUCTION_ENV.test(String(e.name ?? "")));
+  const other = envs.length - prod.length;
+  if (!prod.length) return out.add(c, "skipped", `${envs.length} environment(s), none named like production (${PRODUCTION_ENV.source}); not judged`, res);
+  const guarded = (e: Obj) => arr(e.protection_rules).length > 0 || isObj(e.deployment_branch_policy);
+  const unguarded = prod.filter((e) => !guarded(e)).map((e) => JSON.stringify(String(e.name)));
+  const rules = (e: Obj) => arr(e.protection_rules).filter(isObj).map((p) => str(p.type) ?? "?").join("+") || (isObj(e.deployment_branch_policy) ? "branch policy" : "none");
+  const running = prod.some((e) => RUNNING_ENV.test(String(e.name ?? "")));
+  out.add(c, unguarded.length || (running && !other) ? "fail" : "pass",
+    `${prod.length} production-like environment(s) (${prod.slice(0, 5).map((e) => `${JSON.stringify(String(e.name))}: ${rules(e)}`).join("; ")}), ${unguarded.length} without a protection rule or branch policy${unguarded.length ? ` (${unguarded.slice(0, 5).join(", ")})` : ""}; ${other} other environment(s); `
+    + `every production-like environment protected required${running ? ", and, for a running production system, at least one separate environment" : " (publishing only, so no separate environment is required)"}`, res);
+}
+
+/** Why code scanning cannot run on a private repository (GitHub's 403 text), or undefined when it can or the answer is
+ *  anything else. Read with the same GET the code_scanning_enabled check makes. */
+async function codeScanningUnavailable(api: RestApi, rp: string): Promise<string | undefined> {
+  const r = await api.get(`${rp}/code-scanning/analyses?per_page=1`);
+  return r.status === 403 && /not enabled|advanced security|code security/i.test(why(r)) ? `HTTP 403: ${why(r)}` : undefined;
 }
 
 /** First of `files` under `base` (a /repos/{o}/{r} path): the path found, "absent" when every one answers 404, or the

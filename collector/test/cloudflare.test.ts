@@ -52,6 +52,11 @@ const FAILS: Record<string, Record<string, CfResponse>> = {
   r2_public_access_off: { [`${A}/r2/buckets/logs/domains/managed`]: okBody({ domain: "pub-1.r2.dev", enabled: true }) },
   usage_notification: { [`${A}/alerting/v3/policies`]: okBody([{ id: "n1", alert_type: "dos_attack_l7", enabled: true }, { id: "n4", alert_type: "billing_usage_alert", enabled: false }]) },
   tunnels_behind_access: { [`${A}/cfd_tunnel/tun1/configurations`]: okBody({ config: { ingress: [{ hostname: "open.example.com", service: "http://localhost:1" }, { service: "http_status:404" }] } }) },
+  r2_retention_lock: { [`${A}/r2/buckets/logs/lock`]: okBody({ rules: [{ id: "old", enabled: false, condition: { type: "Indefinite" } }] }) },
+  ai_gateway_authenticated: { [`${A}/ai-gateway/gateways`]: okBody([{ id: "main", authentication: false, collect_logs: true, guardrails: { response: { S1: "BLOCK" } } }]) },
+  ai_gateway_logging: { [`${A}/ai-gateway/gateways`]: okBody([{ id: "main", authentication: true, collect_logs: false, guardrails: { response: { S1: "BLOCK" } } }]) },
+  ai_gateway_output_filtered: { [`${A}/ai-gateway/gateways`]: okBody([{ id: "main", authentication: true, collect_logs: true, dlp: { enabled: true, policies: [{ id: "p1", enabled: true, action: "BLOCK", check: ["REQUEST"], profiles: [] }] }, guardrails: { prompt: { S1: "BLOCK" } } }]) },
+  workers_no_plaintext_secrets: { [`${A}/workers/scripts/api/settings`]: okBody({ bindings: [{ name: "STRIPE_API_KEY", type: "plain_text", text: "sk_live_MUST_NOT_LEAK" }] }) },
   gateway_antivirus: { [`${A}/gateway/configuration`]: okBody({ settings: { antivirus: { enabled_download_phase: true }, tls_decrypt: { enabled: false } } }) },
 };
 
@@ -405,4 +410,26 @@ test("custom hostnames on a zone without Cloudflare for SaaS (error 1404) are no
   // Any other 403 is still a refused call.
   const other = of(await runCf(fakeCloudflare({ [`${Zp}/custom_hostnames`]: errBody(403, "Unauthorized to access requested resource") })), "custom_hostname_min_tls");
   assert.equal(other[0].apiError?.status, 403);
+});
+
+test("workers_no_plaintext_secrets reads binding names only: a plain-text value never reaches a result", async () => {
+  const rs = await runCf(fakeCloudflare({ [`${A}/workers/scripts/api/settings`]: okBody({ bindings: [{ name: "STRIPE_API_KEY", type: "plain_text", text: "sk_live_MUST_NOT_LEAK" }] }) }));
+  const r = of(rs, "workers_no_plaintext_secrets")[0];
+  assert.equal(r.result, "fail");
+  assert.match(r.detail, /STRIPE_API_KEY/);
+  assert.ok(!JSON.stringify(rs).includes("sk_live_MUST_NOT_LEAK"));
+});
+
+test("AI Gateway and Workers checks are skipped, never failed, on an account without them; the first DLP shape counts as response scanning", async () => {
+  const none = await runCf(fakeCloudflare({ [`${A}/ai-gateway/gateways`]: okBody([]), [`${A}/workers/scripts`]: okBody([]) }));
+  for (const c of ["ai_gateway_authenticated", "ai_gateway_logging", "ai_gateway_output_filtered", "workers_no_plaintext_secrets"]) assert.equal(of(none, c)[0].result, "skipped", c);
+  const v1 = await runCf(fakeCloudflare({ [`${A}/ai-gateway/gateways`]: okBody([{ id: "g", authentication: true, collect_logs: true, dlp: { enabled: true, action: "FLAG", profiles: ["p"] } }]) }));
+  assert.equal(of(v1, "ai_gateway_output_filtered")[0].result, "pass");
+  const off = await runCf(fakeCloudflare({ [`${A}/ai-gateway/gateways`]: okBody([{ id: "g", authentication: true, collect_logs: true, dlp: { enabled: false, action: "FLAG", profiles: ["p"] } }]) }));
+  assert.equal(of(off, "ai_gateway_output_filtered")[0].result, "fail");
+});
+
+test("r2_retention_lock is skipped when no bucket's lock rules can be read", async () => {
+  const r = of(await runCf(fakeCloudflare({ [`${A}/r2/buckets/logs/lock`]: errBody(403, "Unauthorized") })), "r2_retention_lock")[0];
+  assert.equal(r.result, "skipped");
 });

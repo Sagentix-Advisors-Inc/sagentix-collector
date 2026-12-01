@@ -50,7 +50,7 @@ export const VERCEL_TOKEN_ENV = "VERCEL_TOKEN";
 export const DEFAULTS = { maxOwners: 3, maxProjects: 50 };
 
 export const TEAM_CHECKS = ["team_saml_enforced", "team_owners_limited", "activity_log_available"] as const;
-export const PROJECT_CHECKS = ["deployment_protection", "git_fork_protection", "no_plain_secret_envs", "firewall_enabled"] as const;
+export const PROJECT_CHECKS = ["deployment_protection", "git_fork_protection", "no_plain_secret_envs", "firewall_enabled", "rollback_available"] as const;
 type C = (typeof TEAM_CHECKS)[number] | (typeof PROJECT_CHECKS)[number];
 
 /** Names that say the value is a credential. A plain variable is shown to anyone who can open the project's settings. */
@@ -128,6 +128,22 @@ async function projectChecks(api: RestApi, id: string, tq: string, out: Emitter<
   const fw = isObj(b.security) ? b.security.firewallEnabled : undefined;
   if (typeof fw !== "boolean") out.add("firewall_enabled", "skipped", "security.firewallEnabled is not shown for this project", r);
   else out.add("firewall_enabled", fw ? "pass" : "fail", `security.firewallEnabled is ${fw}; true required`, r);
+
+  // rollback_available (P13, 2026-11-30): a previous production deployment is still kept, so the project can return to the
+  // last known-good build. "List deployments" (vercel.com/docs/rest-api/deployments/list-deployments, last updated
+  // 2026-11-30, read 2026-11-30): GET /v7/deployments with projectId, target, state (READY …) and limit; each deployment
+  // has uid, created and isRollbackCandidate ("Deployment can be used for instant rollback"). "Deployment Retention"
+  // (vercel.com/docs/deployment-retention, last updated 2026-09-16, read 2026-11-30): a retention policy deletes older
+  // deployments, and Vercel keeps the last 3 (Hobby) or 20 (Pro, Enterprise) Ready production deployments regardless.
+  const dep = await api.get(withTeam(`/v7/deployments?projectId=${enc(id)}&target=production&state=READY&limit=20`, tq));
+  if (!ok(dep) || !isObj(dep.body) || !Array.isArray(dep.body.deployments)) out.skip("rollback_available", dep, "production deployments", r);
+  else {
+    const ready = dep.body.deployments.filter(isObj).filter((d) => (d.state ?? d.readyState) === "READY");
+    const candidates = ready.filter((d) => d.isRollbackCandidate === true).length;
+    if (!ready.length) out.add("rollback_available", "skipped", "the project has no Ready production deployment", r);
+    else out.add("rollback_available", ready.length >= 2 ? "pass" : "fail",
+      `${ready.length} Ready production deployment(s) kept (${candidates} marked as rollback candidates); the current one and at least one earlier required, so production can be rolled back`, r);
+  }
 
   const env = await api.get(withTeam(`/v10/projects/${enc(id)}/env`, tq));
   if (!ok(env) || !isObj(env.body) || !Array.isArray(env.body.envs)) { out.skip("no_plain_secret_envs", env, "environment variables", r); return; }

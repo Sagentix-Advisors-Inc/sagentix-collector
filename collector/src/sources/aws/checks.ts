@@ -15,6 +15,7 @@
 //   s3    ListBuckets, GetBucketEncryption                    s3:ListAllMyBuckets, s3:GetEncryptionConfiguration
 //   s3    GetPublicAccessBlock, GetBucketPolicyStatus,        s3:GetBucketPublicAccessBlock, s3:GetBucketPolicyStatus,
 //         GetBucketAcl                                        s3:GetBucketAcl (SecurityAudit grants s3:GetBucket*)
+//   s3    GetObjectLockConfiguration, GetBucketVersioning     s3:GetBucketObjectLockConfiguration, s3:GetBucketVersioning (P13)
 //   ec2   GetEbsEncryptionByDefault, DescribeSecurityGroups,  ec2:GetEbsEncryptionByDefault, ec2:DescribeSecurityGroups,
 //         DescribeVpcs, DescribeFlowLogs, DescribeInstances   ec2:DescribeVpcs, ec2:DescribeFlowLogs, ec2:DescribeInstances
 //   ssm   ListResourceComplianceSummaries                     ssm:ListResourceComplianceSummaries
@@ -37,7 +38,7 @@ export const AWS_CHECKS = [
   "rds_encrypted", "rds_not_public", "rds_automated_backups", "sg_no_open_admin_ports", "kms_rotation",
   "backup_plans_exist", "vpc_flow_logs", "access_analyzer_enabled",
   "iam_users_inactive", "s3_bucket_not_public", "guardduty_malware_protection", "ssm_patch_compliance",
-  "backup_jobs_succeeded", "restore_tested",
+  "backup_jobs_succeeded", "restore_tested", "s3_object_lock_in_use",
 ] as const;
 export type AwsCheck = (typeof AWS_CHECKS)[number];
 
@@ -458,13 +459,13 @@ async function s3Buckets(aws: Aws, out: Out, acct: string, account: Block) {
   let token: string | undefined;
   for (let p = 0; p < MAX_PAGES; p++) {
     const r = await aws.xml(restReq("s3", "us-east-1", "s3.us-east-1.amazonaws.com", "/", { "max-buckets": "1000", ...(token ? { "continuation-token": token } : {}) }));
-    if (!r.ok) { out.skipAll(["s3_bucket_encryption", "s3_bucket_not_public"], acct, `buckets not listable: ${awsWhy(r.r)}`); return; }
+    if (!r.ok) { out.skipAll(["s3_bucket_encryption", "s3_bucket_not_public", "s3_object_lock_in_use"], acct, `buckets not listable: ${awsWhy(r.r)}`); return; }
     const res = deep(r.x, "ListAllMyBucketsResult") ?? r.x;
     for (const b of kids(path(res, "Buckets"), "Bucket")) buckets.push({ name: kidText(b, "Name") ?? "?", region: kidText(b, "BucketRegion") || "us-east-1" });
     token = kidText(res, "ContinuationToken") || undefined;
     if (!token) break;
   }
-  if (!buckets.length) { out.skipAll(["s3_bucket_encryption", "s3_bucket_not_public"], acct, "the account has no S3 bucket"); return; }
+  if (!buckets.length) { out.skipAll(["s3_bucket_encryption", "s3_bucket_not_public", "s3_object_lock_in_use"], acct, "the account has no S3 bucket"); return; }
   for (const b of buckets) {
     await bucketPublic(aws, out, b, account);
     const res = `s3 bucket ${b.name}`;
@@ -477,6 +478,41 @@ async function s3Buckets(aws: Aws, out: Out, acct: string, account: Block) {
     const algs = kids(deep(r.x, "ServerSideEncryptionConfiguration") ?? r.x, "Rule").map((rule) => deepText(rule, "SSEAlgorithm")).filter((x): x is string => !!x);
     out.add("s3_bucket_encryption", res, algs.length ? "pass" : "fail", algs.length ? `default encryption ${algs.join(", ")}` : "no SSEAlgorithm in the bucket's encryption rules");
   }
+  await objectLock(aws, out, acct, buckets);
+}
+
+// s3_object_lock_in_use (P13, 2026-11-30): at least one bucket is versioned and holds new objects under an Object Lock
+// default retention, the write-once copy for backups and audit archives. GetBucketVersioning (docs.aws.amazon.com/AmazonS3/
+// latest/API/API_GetBucketVersioning.html, read 2026-11-30): GET /?versioning, Status Enabled | Suspended, an empty
+// VersioningConfiguration when never enabled. GetObjectLockConfiguration (…/API_GetObjectLockConfiguration.html, read
+// 2026-11-30): GET /?object-lock, ObjectLockEnabled "Enabled" and Rule/DefaultRetention with Mode and Days or Years; a
+// bucket without one answers ObjectLockConfigurationNotFoundError. Both are s3:GetBucket* actions, granted by
+// SecurityAudit (policy version v95, docs.aws.amazon.com/aws-managed-policy/latest/reference/SecurityAudit.html, read
+// 2026-11-30). Account-level, as cloudflare.r2_retention_lock: which bucket is locked is the organization's choice.
+async function objectLock(aws: Aws, out: Out, acct: string, buckets: { name: string; region: string }[]) {
+  const locked: string[] = [];
+  let read = 0, firstErr: string | undefined;
+  for (const b of buckets) {
+    const host = `s3.${b.region}.amazonaws.com`, p = `/${b.name}`;
+    const ol = await aws.xml(restReq("s3", b.region, host, p, { "object-lock": "" }));
+    if (!ol.ok) {
+      if (errorOf(ol.r).code === "ObjectLockConfigurationNotFoundError") { read++; continue; }
+      firstErr ??= awsWhy(ol.r);
+      continue;
+    }
+    read++;
+    const c = deep(ol.x, "ObjectLockConfiguration") ?? ol.x;
+    const ret = deep(c, "DefaultRetention");
+    if (kidText(c, "ObjectLockEnabled") !== "Enabled" || !ret) continue;
+    const v = await aws.xml(restReq("s3", b.region, host, p, { versioning: "" }));
+    const status = v.ok ? deepText(v.x, "Status") ?? "never enabled" : `not readable (${awsWhy(v.r)})`;
+    if (status !== "Enabled") continue;
+    const span = kidText(ret, "Days") ? `${kidText(ret, "Days")} days` : `${kidText(ret, "Years") ?? "?"} years`;
+    locked.push(`${b.name}: ${kidText(ret, "Mode") ?? "?"} ${span}`);
+  }
+  if (!read && firstErr) return out.skip("s3_object_lock_in_use", acct, `Object Lock configuration not readable: ${firstErr}`);
+  out.add("s3_object_lock_in_use", acct, locked.length ? "pass" : "fail",
+    `${locked.length} of ${read} bucket(s) versioned with an Object Lock default retention${locked.length ? ` (${locked.slice(0, 5).join("; ")})` : ""}${read < buckets.length ? `; ${buckets.length - read} not readable` : ""}; at least one (the backup or audit-archive bucket) required`);
 }
 
 async function ebsDefault(aws: Aws, out: Out, rr: string, region: string) {
@@ -582,6 +618,7 @@ async function backupJobs(aws: Aws, out: Out, rr: string, region: string, o: Aws
     const had = latest.get(res);
     if (!had || at > had.at) latest.set(res, { state, at });
   }
+  if (!latest.size && await noProtectedResource(aws, region)) return out.skip("backup_jobs_succeeded", rr, "AWS Backup protects no resource in this region (ListProtectedResources is empty), so no job is due; a plan with no resource assignment backs up nothing");
   if (!latest.size) return out.add("backup_jobs_succeeded", rr, "fail", `no finished AWS Backup job since ${since.slice(0, 10)} (${o.backupWindowDays} days); at least one completed job per protected resource required`);
   const bad = [...latest.entries()].filter(([, v]) => BAD_JOB.has(v.state));
   const counts = new Map<string, number>();
@@ -590,12 +627,23 @@ async function backupJobs(aws: Aws, out: Out, rr: string, region: string, o: Aws
     `${latest.size} resource(s) backed up since ${since.slice(0, 10)}; latest job by state: ${[...counts.entries()].map(([k, n]) => `${k} ${n}`).join(", ")}${bad.length ? `; not completed: ${bad.slice(0, 10).map(([k, v]) => `${k.split(":").slice(-2).join(":")} ${v.state}`).join(", ")}` : ""}; every resource's latest job COMPLETED required`);
 }
 
+// ListProtectedResources (GET /resources/, backup:ListProtectedResources; docs.aws.amazon.com/aws-backup/latest/devguide/
+// API_ListProtectedResources.html, and "Assigning resources to a backup plan", docs.aws.amazon.com/aws-backup/latest/devguide/
+// assigning-resources.html, both read 2026-11-30): AWS Backup backs up only what a plan's resource assignment names. With
+// no protected resource, an empty job list is not a failure (P13, 2026-11-30: two plans with no assignment failed both
+// checks on Sagentix's account). An unreadable answer keeps the old verdict.
+async function noProtectedResource(aws: Aws, region: string): Promise<boolean> {
+  const r = await backupList(aws, region, "/resources/", "Results", {});
+  return !("error" in r) && r.items.length === 0;
+}
+
 // ListRestoreJobs (GET /restore-jobs/?createdAfter=…, backup:ListRestoreJobs): a restore that completed in the period is
 // a restore test on record. AWS Backup restore testing plans write restore jobs too, so both count.
 async function restoreJobs(aws: Aws, out: Out, rr: string, region: string, o: AwsOptions) {
   const since = new Date(o.now.getTime() - o.restoreTestDays * 86_400_000).toISOString();
   const r = await backupList(aws, region, "/restore-jobs/", "RestoreJobs", { createdAfter: since });
   if ("error" in r) return out.skip("restore_tested", rr, `restore jobs not readable: ${r.error}`);
+  if (!r.items.length && await noProtectedResource(aws, region)) return out.skip("restore_tested", rr, "AWS Backup protects no resource in this region, so there is nothing for it to restore; a restore test done outside AWS Backup is a record to upload");
   const done = r.items.filter((x) => x.Status === "COMPLETED");
   const last = done.map((x) => epoch(x.CompletionDate) ?? epoch(x.CreationDate) ?? 0).sort((a, b) => b - a)[0];
   const types = [...new Set(done.map((x) => j(x.ResourceType)).filter(Boolean))].slice(0, 10);

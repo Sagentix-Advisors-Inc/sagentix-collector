@@ -138,7 +138,7 @@ jobs:
       # cosign 3.1.4 through cosign-installer 4.1.3, which checks the release's integrity before installing it
       # [sigstore/cosign-installer README at v4.1.3, fetched 2026-11-26].
       - if: steps.mode.outputs.sign == 'true'
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v3.1.4"
       # Keyless blob signing: `cosign sign-blob <file> --bundle <file>.sigstore.json --yes`, verified with
@@ -165,7 +165,7 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/*.tgz
           sbom-path: ${{ runner.temp }}/collector-npm.cdx.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: collector-npm-release
           path: |
@@ -221,7 +221,7 @@ jobs:
           echo "image=ghcr.io/$owner/sagentix-collector-runner" >> "$GITHUB_OUTPUT"
           echo "tags=ghcr.io/$owner/sagentix-collector-runner:$version,ghcr.io/$owner/sagentix-collector-runner:sha-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
       - if: inputs.push_image
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -265,7 +265,7 @@ jobs:
           exit "$rc"
       - name: Keep the scan report
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: runner-image-scan, path: "${{ runner.temp }}/scan.json", retention-days: 14 }
       # The image's CycloneDX SBOM, written by the same Trivy from the image that passed the scan. "--format cyclonedx"
       # lists the packages and skips the vulnerability scan [Trivy docs, "SBOM", CycloneDX; fetched 2026-11-26:
@@ -277,7 +277,7 @@ jobs:
           # The spec version Trivy 0.76.0 writes (seen 2026-11-29, run 46312663873); a Trivy bump that changes it fails here.
           [ "$v" = "1.7" ] || { echo "::error::Trivy wrote CycloneDX $v, the release expects 1.7"; exit 1; }
           echo "components: $(jq '.components | length' "$RUNNER_TEMP/collector-runner.cdx.json")"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: collector-runner-sbom, path: "${{ runner.temp }}/collector-runner.cdx.json", retention-days: 400 }
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -320,7 +320,7 @@ jobs:
       # [sigstore/cosign README at v3.1.4, Quick start and In-Toto Attestations; fetched 2026-11-26]. Public mirror only:
       # the Rekor entry names the repository (the header).
       - if: inputs.push_image && github.event.repository.private == false
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: "v3.1.4"
       - name: Sign the image digest and attach the SBOM (cosign, keyless)

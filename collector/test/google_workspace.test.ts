@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { ADMIN_BASE, GOOGLE_SCOPES, POLICY_BASE, POLICY_SCOPE, driveSharingCheck, googleFromEnv, googlePolicyFromEnv, googleWorkspace, isGoogleTokenUri } from "../src/sources/google_workspace.ts";
 import { googleAssertion } from "../src/sources/oauth.ts";
 import { contractSuite, daysAgo, fakeRest, of, res, runWith, type Contract, type Routes } from "./rest_fakes.ts";
-import { USERS, REPORT, ok, POLICIES, sharing, user, users, strong, C } from "./fixtures/rest/google_workspace.ts";
+import { USERS, REPORT, ok, POLICIES, SESSION_POLICIES, session, sharing, user, users, strong, C } from "./fixtures/rest/google_workspace.ts";
 
 contractSuite(C);
 
@@ -103,6 +103,25 @@ test("google_workspace: Drive sharing reads every policy page; Google's defaults
   const other: string[] = [];
   await driveSharingCheck(fakeRest(ADMIN_BASE, {}, other), "C0123");
   assert.ok(decodeURIComponent(other[0]).endsWith(`&& customer == "customers/C0123"`), other[0]);
+});
+
+test("google_workspace: session length fails a policy over the limit or one that never expires, and --google-max-session-hours moves the limit", async () => {
+  const one = async (v: unknown, opts: Record<string, string> = {}) => of(await runWith(C, fakeRest(ADMIN_BASE, { ...strong(), [SESSION_POLICIES]: ok({ policies: [session("root", "43200s"), session("eng", v)] }) }), { opts }), "google_workspace.session_length_limited")[0];
+  const long = await one("1209600s");
+  assert.equal(long.result, "fail");
+  assert.match(long.detail, /orgUnits\/eng 336 h/);
+  assert.equal((await one(0)).result, "fail");
+  assert.equal((await one("1209600s", { "google-max-session-hours": "400" })).result, "pass");
+});
+
+test("google_workspace: a Google SYSTEM default overridden by an admin setting on the same unit is not judged; one standing alone still is", async () => {
+  const one = async (policies: unknown[]) => of(await runWith(C, fakeRest(ADMIN_BASE, { ...strong(), [SESSION_POLICIES]: ok({ policies }) })), "google_workspace.session_length_limited")[0];
+  const covered = await one([session("root", "43200s"), session("root", "1209600s", "SYSTEM"), session("root", "1209600s", "SYSTEM")]);
+  assert.equal(covered.result, "pass", covered.detail);
+  assert.match(covered.detail, /2 Google system default\(s\) overridden/);
+  const alone = await one([session("root", "43200s"), session("eng", "1209600s", "SYSTEM")]);
+  assert.equal(alone.result, "fail");
+  assert.match(alone.detail, /orgUnits\/eng 336 h/);
 });
 
 test("google_workspace: a policy read refused (scope not delegated, or not a super administrator) skips Drive sharing alone", async () => {

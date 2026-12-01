@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { GITHUB_BASE, github, githubFromEnv } from "../src/sources/github.ts";
 import { contractSuite, daysAgo, fakeRest, of, res, runWith, type Contract, type Routes } from "./rest_fakes.ts";
 import { ok, REPOS1, REPOS2, classic, repoRoutes, ORG, strong, A, C } from "./fixtures/rest/github.ts";
+import type { Result } from "../src/types.ts";
 
 contractSuite(C);
 
@@ -209,4 +210,52 @@ test("github: the owner's default SECURITY.md in its .github repository counts; 
 test("github: without readable rulesets the code-scanning gate is skipped, never failed", async () => {
   const rs = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/rules/branches/main`]: res(403, { message: "Resource not accessible" }) }));
   assert.equal(of(rs, "github.code_scanning_merge_gate").find((x) => x.resource === "repo acme/api branch main")!.result, "skipped");
+});
+
+test("github: a private repository that cannot run code scanning skips both merge gates, never fails them (P13, 2026-11-30)", async () => {
+  const routes = strong();
+  const repo = routes[A] as { status?: number; body?: Record<string, unknown> } | undefined;
+  const priv = { ...routes, [A]: ok({ ...((repo && "body" in repo ? repo.body : {}) as object), private: true, default_branch: "main" }),
+    [`${A}/code-scanning/analyses?per_page=1`]: res(403, { message: "Code scanning is not enabled for this repository. Please enable code scanning in the repository settings." }) };
+  const rs = await runWith(C, fakeRest(GITHUB_BASE, priv));
+  for (const c of ["github.code_scanning_merge_gate", "github.dependency_review_gate"]) {
+    const r = of(rs, c).find((x) => x.resource === "repo acme/api branch main")!;
+    assert.equal(r.result, "skipped", `${c}: ${r.detail}`);
+    assert.match(r.detail, /Code Security or Advanced Security/);
+  }
+  // A public repository with no gate still fails: the skip is for what cannot be bought, not for what is missing.
+  const pub = await runWith(C, fakeRest(GITHUB_BASE, { ...routes, [`${A}/code-scanning/analyses?per_page=1`]: res(403, { message: "Code scanning is not enabled" }) }));
+  assert.notEqual(of(pub, "github.code_scanning_merge_gate").find((x) => x.resource === "repo acme/api branch main")!.result, "skipped");
+});
+
+test("github: secret scanning alerts are asked for with hide_secret=true, and a secret value never reaches a result", async () => {
+  const calls: string[] = [];
+  const rs = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(),
+    [`${A}/secret-scanning/alerts`]: ok([{ number: 9, state: "open", secret_type: "github_personal_access_token", secret: "ghp_THIS_MUST_NOT_LEAK" }]) }, calls));
+  assert.ok(calls.some((c) => c.startsWith(`${A}/secret-scanning/alerts?`) && c.includes("hide_secret=true") && c.includes("state=open")));
+  const r = of(rs, "github.secret_scanning_no_open_alerts").find((x) => x.resource === "repo acme/api")!;
+  assert.equal(r.result, "fail");
+  assert.match(r.detail, /#9/);
+  assert.ok(!JSON.stringify(rs).includes("ghp_THIS_MUST_NOT_LEAK"));
+  const off = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/secret-scanning/alerts`]: res(404, { message: "Secret scanning is disabled on this repository." }) }));
+  assert.equal(of(off, "github.secret_scanning_no_open_alerts").find((x) => x.resource === "repo acme/api")!.result, "skipped");
+});
+
+test("github: environment_protection skips a repository with no environment or none named like production, and fails a lone production environment", async () => {
+  const env = (environments: unknown[]) => runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/environments`]: ok({ total_count: environments.length, environments }) }));
+  const pick = (rs: Result[]) => of(rs, "github.environment_protection").find((x) => x.resource === "repo acme/api")!;
+  assert.equal(pick(await env([])).result, "skipped");
+  assert.equal(pick(await env([{ name: "preview", protection_rules: [], deployment_branch_policy: null }])).result, "skipped");
+  const lone = pick(await env([{ name: "production", protection_rules: [{ id: 1, type: "wait_timer", wait_timer: 5 }], deployment_branch_policy: null }]));
+  assert.equal(lone.result, "fail");
+  assert.match(lone.detail, /0 other environment/);
+  const branchOnly = pick(await env([{ name: "npm", protection_rules: [], deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } }, { name: "dev", protection_rules: [], deployment_branch_policy: null }]));
+  assert.equal(branchOnly.result, "pass", branchOnly.detail);
+  // A package that only publishes needs no separate environment; an unprotected one still fails.
+  const npmOnly = pick(await env([{ name: "npm", protection_rules: [{ id: 2, type: "required_reviewers" }], deployment_branch_policy: null }]));
+  assert.equal(npmOnly.result, "pass", npmOnly.detail);
+  assert.match(npmOnly.detail, /publishing only/);
+  assert.equal(pick(await env([{ name: "release", protection_rules: [], deployment_branch_policy: null }])).result, "fail");
+  const free = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/environments`]: res(404, { message: "Not Found" }) }));
+  assert.equal(of(free, "github.environment_protection").find((x) => x.resource === "repo acme/api")!.result, "skipped");
 });

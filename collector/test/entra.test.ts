@@ -259,3 +259,9 @@ test("entra: without Entra ID P1 a missing device-compliance policy is skipped, 
   assert.equal(r.result, "skipped");
   assert.match(r.detail, /no Entra ID P1/);
 });
+
+test("entra.users_mfa_covered: an empty registration report beside enabled members is skipped (not yet filled), never a fail", async () => {
+  const r = await covered({ "/reports/authenticationMethods/userRegistrationDetails": page([]) });
+  assert.equal(r.result, "skipped", r.detail);
+  assert.match(r.detail, /lists no user yet while \d+ enabled member account\(s\) exist/);
+});

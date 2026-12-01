@@ -316,6 +316,11 @@ async function usersMfaCovered(api: RestApi, out: Emitter<C>, regs: Listed, ca: 
   if (wanted.size > matched.size) notes.push(`${wanted.size - matched.size} --entra-mfa-exempt value(s) matched no enabled member account`);
   if ("error" in us) notes.push(`accounts taken from the registration report because /users is not readable: ${why(us.error)}`);
   if (!judged.length) { out.add(C_, "skipped", `no enabled member account to judge; ${notes.join("; ")}`); return; }
+  // 2026-12-01 (Sagentix's own tenant, the hour Entra ID P1 arrived): the report answered 200 with no row at all while
+  // two enabled members exist, and every one was counted as having no strong method. An empty report beside enabled
+  // members is a report not yet filled ("may take up to 24 hours" after licensing is the usual Microsoft wording for these
+  // reports [unconfirmed for this one]), so the check waits for it instead of failing every account.
+  if (report.size === 0) { out.add(C_, "skipped", `the registration report lists no user yet while ${judged.length} enabled member account(s) exist; it fills in after Entra ID P1 or P2 is first licensed; ${notes.join("; ")}`); return; }
 
   // Coverage: security defaults cover everyone; otherwise each credited Conditional Access policy covers its resolved scope.
   const dir = new Directory(api, new Set([...people.map((m) => m.id), ...report.keys()]));

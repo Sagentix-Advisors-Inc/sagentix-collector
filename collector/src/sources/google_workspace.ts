@@ -37,13 +37,13 @@ export const GOOGLE_SCOPES = [
 export const POLICY_BASE = "https://cloudidentity.googleapis.com";
 export const POLICY_SCOPE = "https://www.googleapis.com/auth/cloud-identity.policies.readonly";
 export const POLICY_ADMIN_ENV = "GOOGLE_POLICY_ADMIN_EMAIL";
-export const DEFAULTS = { maxSuperAdmins: 4, staleDays: 90 };
+export const DEFAULTS = { maxSuperAdmins: 4, staleDays: 90, maxSessionHours: 24 };
 /** lastLoginTime for a user who never signed in. */
 const NEVER = "1970-01-01T00:00:00.000Z";
 
 export const GOOGLE_CHECKS = [
   "two_step_enrolled", "two_step_enforced", "admins_two_step", "super_admins_limited", "inactive_users", "audit_reports_available",
-  "drive_external_sharing_restricted",
+  "drive_external_sharing_restricted", "session_length_limited",
 ] as const;
 type C = (typeof GOOGLE_CHECKS)[number];
 
@@ -134,6 +134,59 @@ export async function driveSharingCheck(api: RestApi | string, customer: string)
   return out.results;
 }
 
+// session_length_limited (P13, 2026-11-30): Google signs a user out of the web after the session length the admin sets.
+// Setting security.session_controls, field webSessionDuration in seconds ("Supported Policy API settings",
+// cloud.google.com/identity/docs/concepts/supported-policy-api-settings, read 2026-11-30); "By default, the web session
+// length for Google services is 14 days" ("Set session length for Google services", knowledge.workspace.google.com/admin/
+// security/set-session-length-for-google-services, last updated 2026-11-10, read 2026-11-30); the setting can also be
+// "never expire". A protobuf Duration may arrive as "86400s"; both that and a number are read. Same scope and client as
+// drive_external_sharing_restricted, so no new permission.
+const SESSION = "security.session_controls";
+export const GOOGLE_DEFAULT_SESSION_SECONDS = 14 * 86400;
+const seconds = (v: unknown): number | undefined => {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  const m = typeof v === "string" ? /^(\d+(?:\.\d+)?)s?$/.exec(v.trim()) : null;
+  return m ? Number(m[1]) : undefined;
+};
+
+export async function sessionLengthCheck(api: RestApi | string, customer: string, maxHours: number): Promise<Result[]> {
+  const out = new Emitter<C>("google_workspace", `workspace customer ${customer}`);
+  const c = "session_length_limited";
+  const needs = `the Cloud Identity Policy API needs ${POLICY_SCOPE} in domain-wide delegation and a super administrator as ${POLICY_ADMIN_ENV} or ${GOOGLE_ENV.admin}`;
+  if (typeof api === "string") { out.add(c, "skipped", `${api}; ${needs}`); return out.results; }
+  const filter = `setting.type.matches('${SESSION}$')` + (customer === "my_customer" ? "" : ` && customer == "customers/${customer}"`);
+  const first = `${POLICY_BASE}/v1/policies?pageSize=100&filter=${enc(filter)}`;
+  const got = await getAll(api, first,
+    (b) => (isObj(b) ? (Array.isArray(b.policies) ? b.policies : []) : undefined),
+    (r: HttpResponse) => { const t = isObj(r.body) ? str(r.body.nextPageToken) : undefined; return t ? `${first}&pageToken=${enc(t)}` : undefined; }, 50);
+  if ("error" in got) { out.add(c, "skipped", `session control policies not readable: ${why(got.error)}; ${needs}`); return out.results; }
+  const max = maxHours * 3600;
+  const listed = got.items.filter(isObj).filter((p) => isObj(p.setting) && String(p.setting.type ?? "").endsWith(SESSION));
+  // 2026-12-01 (false positive on Sagentix's own tenant): the API also lists Google's own defaults, type SYSTEM ("system-
+  // configured", docs.cloud.google.com/identity/docs/reference/rest/v1/policies, read 2026-12-01), at 1209600s with a lower
+  // sortOrder (100.x) than the admin's setting (201) on the same organizational unit. Where an admin set the session length
+  // on a unit, that unit's SYSTEM defaults are what the admin overrode, so they are not judged; a unit with only a SYSTEM
+  // default still counts, at its value.
+  const unitOf = (p: Obj) => (isObj(p.policyQuery) ? str(p.policyQuery.orgUnit) || str(p.policyQuery.group) : undefined) ?? "";
+  const adminUnits = new Set(listed.filter((p) => p.type === "ADMIN").map(unitOf));
+  const policies = listed.filter((p) => p.type !== "SYSTEM" || !adminUnits.has(unitOf(p)));
+  const overridden = listed.length - policies.length;
+  if (!policies.length) {
+    out.add(c, GOOGLE_DEFAULT_SESSION_SECONDS <= max ? "pass" : "fail", `no ${SESSION} policy is listed, so Google's default applies: web sessions last 14 days; at most ${maxHours} h required (--google-max-session-hours)`);
+    return out.results;
+  }
+  const lengths = policies.map((p) => {
+    const v = isObj((p.setting as Obj).value) ? (p.setting as Obj).value as Obj : {};
+    const q = isObj(p.policyQuery) ? p.policyQuery : {};
+    return { where: str(q.orgUnit) || str(q.group) || str(p.name) || "?", s: seconds(field(v, "webSessionDuration", "web_session_duration")) };
+  });
+  const long = lengths.filter((l) => l.s === undefined || l.s <= 0 || l.s > max);
+  const fmt = (s: number | undefined) => (s === undefined || s <= 0 ? "never expires or not shown" : `${Math.round(s / 3600)} h`);
+  out.add(c, long.length ? "fail" : "pass",
+    `${policies.length} ${SESSION} polic${policies.length === 1 ? "y" : "ies"}: ${lengths.slice(0, 5).map((l) => `${l.where} ${fmt(l.s)}`).join("; ")}; ${long.length} longer than ${maxHours} h${overridden ? `; ${overridden} Google system default(s) overridden by an admin setting on the same unit, not judged` : ""}; at most ${maxHours} h required in every policy (--google-max-session-hours, a Sagentix default)`);
+  return out.results;
+}
+
 export interface GoogleOptions { maxSuperAdmins: number; staleDays: number }
 
 export async function googleChecks(api: RestApi, customer: string, o: GoogleOptions, now: Date): Promise<Result[]> {
@@ -198,6 +251,7 @@ export const googleWorkspace: Source = {
   options: {
     "google-max-super-admins": { type: "string", help: `active super admins allowed (default ${DEFAULTS.maxSuperAdmins})` },
     "google-stale-days": { type: "string", help: `days without sign-in before an active user is inactive (default ${DEFAULTS.staleDays})` },
+    "google-max-session-hours": { type: "string", help: `longest web session allowed before Google asks the user to sign in again (default ${DEFAULTS.maxSessionHours}, a Sagentix default)` },
   },
   emits: GOOGLE_CHECKS.map((c) => `google_workspace.${c}`),
   describe: () => "Google Workspace customer in GOOGLE_CUSTOMER_ID (default my_customer), Admin SDK",
@@ -219,7 +273,9 @@ export const googleWorkspace: Source = {
     // With the browser sign-in the Admin SDK client cannot read the Policy API: that check says why, never "not readable".
     const signedIn = !ctx.env[GOOGLE_ENV.keyFile] && !!ctx.env[OAUTH_ENV.clientFile];
     const policy = ctx.clients.googlePolicy !== undefined ? ctx.clients.googlePolicy as RestApi | string : given && !signedIn ? given : googlePolicyFromEnv(ctx.env);
-    const drive = await driveSharingCheck(typeof policy === "string" ? policy : withRetry(policy, (ctx.clients.sleep as Sleep | undefined) ?? realSleep), customer);
-    return redact([...await googleChecks(api, customer, o, ctx.now), ...drive], []);
+    const pol = typeof policy === "string" ? policy : withRetry(policy, (ctx.clients.sleep as Sleep | undefined) ?? realSleep);
+    const drive = await driveSharingCheck(pol, customer);
+    const session = await sessionLengthCheck(pol, customer, intOpt(ctx.opts["google-max-session-hours"], DEFAULTS.maxSessionHours));
+    return redact([...await googleChecks(api, customer, o, ctx.now), ...drive, ...session], []);
   },
 };

@@ -12,6 +12,9 @@ export const project = (id: string, name: string, over: Record<string, unknown> 
   security: { firewallEnabled: true }, ...over,
 });
 
+export const deployment = (uid: string, ageDays: number) =>
+  ({ uid, name: "web", projectId: "prj_web", target: "production", state: "READY", readyState: "READY", created: Date.parse(daysAgo(ageDays)), isRollbackCandidate: true });
+
 export function strong(): Routes {
   return {
     [`/v2/teams/${TEAM}`]: ok({ id: TEAM, slug: "acme", saml: { enforced: true, connection: { type: "OktaSAML", status: "linked" } } }),
@@ -23,6 +26,7 @@ export function strong(): Routes {
     "/v9/projects/prj_api": ok(project("prj_api", "api", { ssoProtection: null, passwordProtection: { deploymentType: "preview" } })),
     "/v10/projects/prj_web/env": ok({ envs: [{ key: "DATABASE_URL", type: "encrypted" }, { key: "NEXT_PUBLIC_SITE", type: "plain" }] }),
     "/v10/projects/prj_api/env": ok({ envs: [{ key: "STRIPE_SECRET_KEY", type: "sensitive" }] }),
+    "/v7/deployments": ok({ deployments: [deployment("dpl_2", 1), deployment("dpl_1", 9)], pagination: { count: 2, next: null, prev: null } }),
   };
 }
 
@@ -39,5 +43,6 @@ export const C: Contract = {
     git_fork_protection: { [W]: ok(project("prj_web", "web", { gitForkProtection: false })) },
     firewall_enabled: { [W]: ok(project("prj_web", "web", { security: { firewallEnabled: false } })) },
     no_plain_secret_envs: { "/v10/projects/prj_web/env": ok({ envs: [{ key: "RESEND_API_KEY", type: "plain" }] }) },
+    rollback_available: { "/v7/deployments": ok({ deployments: [deployment("dpl_2", 1)], pagination: { count: 1, next: null, prev: null } }) },
   },
 };

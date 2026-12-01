@@ -338,7 +338,7 @@ test("vercel: describe names the team and projects, or the personal account", ()
 
 test("vercel: without a client in clients the token comes from env; none set skips everything", async () => {
   const rs = await vercel.run({ opts: { "vercel-team": " acme " }, env: {}, clients: {}, now: NOW, warn: () => {} });
-  assert.equal(rs.length, 7);
+  assert.equal(rs.length, 8);
   for (const x of rs) { assert.equal(x.result, "skipped"); assert.equal(x.detail, "VERCEL_TOKEN is not set"); }
   assert.equal(of(rs, "vercel.team_saml_enforced")[0].resource, "vercel team acme");
   const nul = await vercel.run({ opts: {}, env: {}, clients: { vercel: null }, now: NOW, warn: () => {} });

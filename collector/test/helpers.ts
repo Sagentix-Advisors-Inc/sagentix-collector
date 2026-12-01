@@ -97,6 +97,12 @@ export function strongRoutes(): Record<string, CfResponse> {
     [`${A}/devices/posture`]: okBody([{ id: "d1", name: "Disk encrypted", type: "disk_encryption" }]),
     [`${A}/r2/buckets`]: okBody({ buckets: [{ name: "logs", creation_date: "2026-01-01T00:00:00Z" }] }),
     [`${A}/r2/buckets/logs/domains/managed`]: okBody({ bucketId: "b1", domain: "pub-1.r2.dev", enabled: false }),
+    [`${A}/r2/buckets/logs/lock`]: okBody({ rules: [{ id: "keep-2y", enabled: true, prefix: "audit/", condition: { type: "Age", maxAgeSeconds: 730 * 86400 } }] }),
+    [`${A}/ai-gateway/gateways`]: okBody([{ id: "main", authentication: true, collect_logs: true, logpush: false,
+      dlp: { enabled: true, policies: [{ id: "p1", enabled: true, action: "BLOCK", check: ["REQUEST", "RESPONSE"], profiles: ["prof-1"] }] },
+      guardrails: { prompt: { S1: "BLOCK" }, response: { S1: "FLAG" } } }]),
+    [`${A}/workers/scripts`]: okBody([{ id: "api", created_on: "2026-01-01T00:00:00Z" }]),
+    [`${A}/workers/scripts/api/settings`]: okBody({ bindings: [{ name: "APP_ENV", type: "plain_text", text: "prod" }, { name: "API_TOKEN", type: "secret_text" }, { name: "DB", type: "d1", id: "d1" }] }),
     [`${A}/gateway/configuration`]: okBody({ settings: { antivirus: { enabled_download_phase: true, enabled_upload_phase: true, fail_closed: false }, tls_decrypt: { enabled: true } } }),
   };
 }

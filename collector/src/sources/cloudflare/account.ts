@@ -19,6 +19,9 @@
 //   GET /accounts/{a}/alerting/v3/available_alerts         Notifications Read (or Account Settings Read)
 //   GET /accounts/{a}/cfd_tunnel                           Cloudflare Tunnel Read (or Cloudflare One Connectors Read)
 //   GET /accounts/{a}/cfd_tunnel/{id}/configurations       Cloudflare Tunnel Read (or Cloudflare One Connectors Read)
+//   GET /accounts/{a}/r2/buckets/{b}/lock                  Workers R2 Storage Read [unconfirmed: the page names no group] (P13)
+//   GET /accounts/{a}/ai-gateway/gateways                  AI Gateway Read (P13, 2026-11-30)
+//   GET /accounts/{a}/workers/scripts[/{name}/settings]    Workers Scripts Read (P13, 2026-11-30)
 
 import type { Outcome, Read, Result } from "../../types.ts";
 import { arr, cutNote, durationSeconds, getAll, isObj, ok, resultOf, safeGet, str, why, type CfResponse, type CloudflareApi, type Obj } from "./api.ts";
@@ -28,7 +31,11 @@ export const ACCOUNT_CHECKS = [
   "account_tokens_expire", "security_notifications", "access_apps_have_policies", "access_mfa_required",
   "access_session_duration", "gateway_dns_filtering", "device_posture_rules", "r2_public_access_off",
   "gateway_antivirus", "usage_notification", "tunnels_behind_access",
+  "r2_retention_lock", "ai_gateway_authenticated", "ai_gateway_logging", "ai_gateway_output_filtered", "workers_no_plaintext_secrets",
 ] as const;
+
+/** Names that say a value is a credential: the Vercel source's SECRET_NAME, repeated so both judge a name alike. */
+export const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|SIGNING_?KEY|DATABASE_URL|_DSN$|WEBHOOK)/i;
 export type AccountCheck = (typeof ACCOUNT_CHECKS)[number];
 
 export const DEFAULT_MAX_SUPER_ADMINS = 3;
@@ -141,6 +148,8 @@ export async function accountChecks(api: CloudflareApi, account: string, o: Acco
   await r2(api, ap, out);
   await antivirus(api, ap, out);
   await tunnels(api, ap, out);
+  await aiGateways(api, ap, out);
+  await workers(api, ap, out);
   return out.results;
 }
 
@@ -377,17 +386,105 @@ async function r2(api: CloudflareApi, ap: string, out: Out): Promise<void> {
   for (let page = 0; page < 10; page++) {
     const b = await safeGet(api, `${ap}/r2/buckets?per_page=1000${cursor ? `&cursor=${enc(cursor)}` : ""}`);
     const res = resultOf(b);
-    if (!ok(b) || !isObj(res)) return out.skip("r2_public_access_off", b, "R2 buckets");
+    if (!ok(b) || !isObj(res)) { out.skip("r2_retention_lock", b, "R2 buckets"); return out.skip("r2_public_access_off", b, "R2 buckets"); }
     names.push(...arr(res.buckets).filter(isObj).map((x) => String(x.name)));
     cursor = isObj(b.body) && isObj((b.body as Obj).result_info) ? str(((b.body as Obj).result_info as Obj).cursor) : undefined;
     if (!cursor) break;
   }
-  if (!names.length) return out.add("r2_public_access_off", "skipped", "the account has no R2 bucket");
+  if (!names.length) {
+    out.add("r2_public_access_off", "skipped", "the account has no R2 bucket");
+    return out.add("r2_retention_lock", "skipped", "the account has no R2 bucket");
+  }
   for (const name of names) {
     const resource = `r2 bucket ${name}`;
     const d = await safeGet(api, `${ap}/r2/buckets/${enc(name)}/domains/managed`);
     if (!ok(d) || !isObj(resultOf(d))) { out.skip("r2_public_access_off", d, "the bucket's r2.dev setting", resource); continue; }
     const en = (resultOf(d) as Obj).enabled;
     out.add("r2_public_access_off", en === false ? "pass" : "fail", `public access through r2.dev enabled is ${j(en)}; false required`, resource);
+  }
+  await r2Locks(api, ap, names, out);
+}
+
+// r2_retention_lock (P13, 2026-11-30): at least one bucket holds its objects under an enabled bucket lock, the
+// write-once store for audit archives and backups. "Get lock rules for a bucket" (developers.cloudflare.com/api/
+// resources/r2/subresources/buckets/subresources/locks/methods/get/, read 2026-11-30): GET /accounts/{a}/r2/buckets/{b}/lock,
+// result.rules[] { id, enabled, prefix?, condition: { type "Age", maxAgeSeconds } | { type "Date", date } |
+// { type "Indefinite" } }. The page names no token group; Workers R2 Storage Read, as for the bucket list [unconfirmed].
+// Account-level: which bucket should be locked is the organization's choice, so the detail names the locked ones and
+// counts the rest; an account whose buckets are all unlocked fails.
+async function r2Locks(api: CloudflareApi, ap: string, names: string[], out: Out): Promise<void> {
+  const locked: string[] = [];
+  let refused: CfResponse | undefined, read = 0;
+  for (const name of names) {
+    const l = await safeGet(api, `${ap}/r2/buckets/${enc(name)}/lock`);
+    const res = resultOf(l);
+    if (!ok(l) || !isObj(res)) { refused ??= l; continue; }
+    read++;
+    const rules = arr(res.rules).filter(isObj).filter((r) => r.enabled === true && isObj(r.condition));
+    if (!rules.length) continue;
+    const span = (c: Obj) => c.type === "Age" ? `${Math.round(Number(c.maxAgeSeconds) / 86400)}d` : c.type === "Date" ? `until ${String(c.date)}` : String(c.type);
+    locked.push(`${name}: ${rules.slice(0, 2).map((r) => `${str(r.prefix) ? `${String(r.prefix)} ` : ""}${span(r.condition as Obj)}`).join(", ")}`);
+  }
+  if (!read && refused) return out.skip("r2_retention_lock", refused, "R2 bucket lock rules");
+  out.add("r2_retention_lock", locked.length ? "pass" : "fail",
+    `${locked.length} of ${read} bucket(s) with an enabled lock rule${locked.length ? ` (${locked.slice(0, 5).join("; ")})` : ""}${read < names.length ? `; ${names.length - read} not readable` : ""}; at least one locked bucket (audit archive or backups) required`);
+}
+
+// AI Gateway (P13, 2026-11-30). "List Gateways" (developers.cloudflare.com/api/resources/ai_gateway/methods/list/, read
+// 2026-11-30): GET /accounts/{a}/ai-gateway/gateways (page, per_page 1-100), accepted permissions include
+// "AI Gateway Read"; each gateway has authentication (boolean; "New gateways must have it enabled, and it cannot be
+// disabled once enabled"), collect_logs, logpush, guardrails { prompt, response } (categories P1, S1-S14 set to FLAG or
+// BLOCK) and dlp, either { enabled, action, profiles } or { enabled, policies: [{ enabled, action, check: REQUEST |
+// RESPONSE [], profiles }] }. "Data Loss Prevention (DLP)" (developers.cloudflare.com/ai-gateway/features/dlp/, last
+// updated 2026-10-12, read 2026-11-30) scans "User prompts" and "AI responses". The first dlp shape names no check list;
+// it is read as scanning responses [unconfirmed].
+async function aiGateways(api: CloudflareApi, ap: string, out: Out): Promise<void> {
+  const checks = ["ai_gateway_authenticated", "ai_gateway_logging", "ai_gateway_output_filtered"] as const;
+  const g = await getAll(api, `${ap}/ai-gateway/gateways`, 50, 20);
+  if ("error" in g) { for (const c of checks) out.skip(c, g.error, "AI Gateways"); return; }
+  const gws = g.items.filter(isObj);
+  if (!gws.length) { for (const c of checks) out.add(c, "skipped", "the account has no AI Gateway"); return; }
+  for (const gw of gws) {
+    const resource = `ai gateway ${String(gw.id ?? "?")}`;
+    out.add("ai_gateway_authenticated", gw.authentication === true ? "pass" : "fail",
+      `authentication is ${j(gw.authentication ?? null)}; true required, so only callers holding a gateway token reach the models`, resource);
+    out.add("ai_gateway_logging", gw.collect_logs === true ? "pass" : "fail",
+      `collect_logs is ${j(gw.collect_logs ?? null)}, logpush ${j(gw.logpush ?? null)}; collect_logs true required`, resource);
+    const dlp = isObj(gw.dlp) ? gw.dlp : undefined;
+    const policies = dlp ? arr(dlp.policies).filter(isObj) : [];
+    const dlpResp = !!dlp && dlp.enabled === true && (policies.length
+      ? policies.some((p) => p.enabled === true && arr(p.check).includes("RESPONSE"))
+      : dlp.policies === undefined);
+    const resp = isObj(gw.guardrails) && isObj(gw.guardrails.response) ? Object.entries(gw.guardrails.response).filter(([, v]) => v === "FLAG" || v === "BLOCK") : [];
+    out.add("ai_gateway_output_filtered", dlpResp || resp.length ? "pass" : "fail",
+      `DLP on responses ${dlpResp}; guardrails on responses: ${resp.length} categor(ies)${resp.length ? ` (${resp.slice(0, 5).map(([k, v]) => `${k} ${String(v)}`).join(", ")})` : ""}; DLP or a guardrail on model responses required`, resource);
+  }
+}
+
+// workers_no_plaintext_secrets (P13, 2026-11-30): no Worker keeps a credential as a plain-text variable. "List Workers"
+// (developers.cloudflare.com/api/resources/workers/subresources/scripts/methods/list/) and "Get Settings" (…/scripts/
+// subresources/script_and_version_settings/methods/get/), both read 2026-11-30: GET /accounts/{a}/workers/scripts and
+// GET /accounts/{a}/workers/scripts/{name}/settings, accepted permissions include "Workers Scripts Read"; result.bindings[]
+// has { name, type } with plain_text carrying `text` and secret_text / secrets_store_secret the encrypted kinds. Only a
+// binding's name and type are read; its text never leaves this function.
+async function workers(api: CloudflareApi, ap: string, out: Out): Promise<void> {
+  const c = "workers_no_plaintext_secrets";
+  const l = await safeGet(api, `${ap}/workers/scripts`);
+  if (!ok(l) || !Array.isArray(resultOf(l))) return out.skip(c, l, "Workers scripts");
+  const names = (resultOf(l) as unknown[]).filter(isObj).map((s) => str(s.id)).filter((x): x is string => !!x);
+  // A token without Workers Scripts Read was answered 200 with an empty list on Sagentix's own account (P13 dry run,
+  // 2026-11-30), so an empty list cannot tell "no Worker" from "not allowed to see them".
+  if (!names.length) return out.add(c, "skipped", "the token lists no Worker: the account has none, or the token lacks Workers Scripts Read");
+  for (const name of names) {
+    const resource = `worker ${name}`;
+    const s = await safeGet(api, `${ap}/workers/scripts/${enc(name)}/settings`);
+    const res = resultOf(s);
+    if (!ok(s) || !isObj(res)) { out.skip(c, s, "the Worker's settings", resource); continue; }
+    const binds = arr(res.bindings).filter(isObj).map((b) => ({ name: String(b.name ?? "?"), type: String(b.type ?? "?") }));
+    const plain = binds.filter((b) => b.type === "plain_text" || b.type === "json");
+    const bad = plain.filter((b) => SECRET_NAME.test(b.name)).map((b) => b.name);
+    const enc_ = binds.filter((b) => b.type === "secret_text" || b.type === "secrets_store_secret").length;
+    out.add(c, bad.length ? "fail" : "pass",
+      `${binds.length} binding(s): ${plain.length} plain-text or JSON variable(s), ${bad.length} named like a credential${bad.length ? ` (${bad.slice(0, 5).join(", ")})` : ""}, ${enc_} secret(s); a credential kept as a secret required (names only were read)`, resource);
   }
 }

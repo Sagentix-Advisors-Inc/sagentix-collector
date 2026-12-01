@@ -18,6 +18,11 @@ export const RULES = [
   { type: "code_scanning", ruleset_source_type: "Organization", parameters: { code_scanning_tools: [{ tool: "CodeQL", alerts_threshold: "errors", security_alerts_threshold: "high_or_higher" }] } },
   { type: "workflows", ruleset_source_type: "Organization", parameters: { workflows: [DEPENDENCY_WORKFLOW] } },
 ];
+/** A protected production environment and a separate staging one (environment_protection). */
+export const ENVIRONMENTS = [
+  { id: 1, name: "production", protection_rules: [{ id: 10, type: "required_reviewers", prevent_self_review: true, reviewers: [{ type: "User", reviewer: { id: 1 } }] }], deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } },
+  { id: 2, name: "staging", protection_rules: [], deployment_branch_policy: null },
+];
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
 
 export function repoRoutes(full: string, branch: string): Routes {
@@ -27,7 +32,9 @@ export function repoRoutes(full: string, branch: string): Routes {
     "/repos/acme/.github/contents/.github/workflows/dependency-review.yml": ok({ type: "file", encoding: "base64",
       content: b64("on: pull_request\njobs:\n  review:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/dependency-review-action@v4\n") }),
     [`${rp}/contents/SECURITY.md`]: ok({ type: "file", path: "SECURITY.md" }),
-    [rp]: ok({ full_name: full, default_branch: branch, archived: false, security_and_analysis: { secret_scanning: { status: "enabled" }, secret_scanning_push_protection: { status: "enabled" } } }),
+    [rp]: ok({ full_name: full, default_branch: branch, archived: false, security_and_analysis: { secret_scanning: { status: "enabled" }, secret_scanning_push_protection: { status: "enabled" }, dependabot_security_updates: { status: "enabled" } } }),
+    [`${rp}/secret-scanning/alerts`]: ok([]),
+    [`${rp}/environments`]: ok({ total_count: 2, environments: ENVIRONMENTS }),
     [`${rp}/branches/${branch}/protection`]: ok(classic),
     [`${rp}/rules/branches/${branch}`]: ok(RULES),
     [`${rp}/contents/.github/CODEOWNERS`]: ok({ type: "file", path: ".github/CODEOWNERS" }),
@@ -84,5 +91,8 @@ export const C: Contract = {
     code_scanning_merge_gate: { [`${A}/rules/branches/main`]: ok([RULES[1], { type: "code_scanning", parameters: { code_scanning_tools: [{ tool: "CodeQL", alerts_threshold: "none", security_alerts_threshold: "none" }] } }]) },
     dependency_review_gate: { [`${A}/rules/branches/main`]: ok([RULES[0]]) },
     security_policy_present: { [`${A}/contents/SECURITY.md`]: res(404, { message: "Not Found" }) },
+    dependabot_security_updates: { [A]: ok({ full_name: "acme/api", default_branch: "main", security_and_analysis: { secret_scanning: { status: "enabled" }, secret_scanning_push_protection: { status: "enabled" }, dependabot_security_updates: { status: "disabled" } } }) },
+    secret_scanning_no_open_alerts: { [`${A}/secret-scanning/alerts`]: ok([{ number: 4, state: "open", secret_type: "aws_access_key_id", created_at: daysAgo(2) }]) },
+    environment_protection: { [`${A}/environments`]: ok({ total_count: 2, environments: [{ ...ENVIRONMENTS[0], protection_rules: [], deployment_branch_policy: null }, ENVIRONMENTS[1]] }) },
   },
 };

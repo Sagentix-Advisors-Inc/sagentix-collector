@@ -69,7 +69,9 @@ Either apply `iac/cloudflare/evidence-role` in your own account (it creates an a
 | Account | Access: Apps and Policies Read | Access applications and their policies |
 | Account | Access: Organizations, Identity Providers, and Groups Read | organisation-wide independent MFA (without it, MFA set on the application or policy still counts) |
 | Account | Zero Trust Read | Gateway rules, device posture rules |
-| Account | Workers R2 Storage Read | r2.dev public access per bucket |
+| Account | Workers R2 Storage Read | r2.dev public access and lock rules per bucket |
+| Account | AI Gateway Read | each AI Gateway's authentication, logging, DLP and guardrails |
+| Account | Workers Scripts Read | the names and types of each Worker's bindings (never their values), to find a credential kept as plain text |
 | Account | Cloudflare Tunnel Read | each remotely managed tunnel's public hostnames, to see that Access covers them (Cloudflare One Connectors Read also works) |
 
 The names are Cloudflare's API names, matched per endpoint against `x-api-token-group` in Cloudflare's OpenAPI document (github.com/cloudflare/api-schemas). Two are not fully confirmed. Zero Trust Read: the OpenAPI names no group for `GET /accounts/{id}/gateway/rules` or `/devices/posture`. Account API Tokens Read: the permissions reference page does not list it, but the API reference page for `GET /accounts/{id}/tokens` names it under Accepted Permissions (read 2026-10-29), as the OpenAPI does. If a group is missing, its checks come back `skipped`, never `pass`.
@@ -561,6 +563,24 @@ node src/cli.ts run --source vulnscan --vulnscan-report scans/monthly.nessus --v
 
 [Unverified] The `.nessus` tags `host-ip`, `host-fqdn` and `HOST_END_TIMESTAMP`, and plugin 19506's output line `Credentialed checks : yes`, are read but are not shown in Tenable's public documents (read 2026-11-07); a host without a credential record counts as not covered. Results carry counts, ages, severities and plugin or QID numbers, never a finding's output; inventory names appear only for the assets that fail.
 
+### Log correlation records (`logcorrelation`)
+
+Reads the daily record of a correlation job that has already put several audit logs into one timeline and marked each flag explained or unexplained (format `sagentix-log-correlation/1`, 2026-11-30). Sagentix writes it with its own job (Cloudflare audit log, Workers versions, AWS CloudTrail, GitHub, the application's audit events); a security information and event management (SIEM) system may write the same format from its own correlation. The collector holds no credential for any of those logs. The format: `schema`, `generatedAt`, `sources[]` (each `id`, `status` `ok`, `unavailable` or `error`, and `explained: true` for a gap a person accepted) and `flags[]` (each with `status` `explained` or `unexplained`); the rest of the record (the timeline, actors, addresses) stays local, and results carry counts, source ids and flag categories only.
+
+**Options:** `--logcorrelation-report <file or folder>` (repeatable; for a folder, the newest file named `YYYY-MM-DD.json` directly inside it), `--logcorrelation-max-age-hours` (default 26).
+
+```sh
+node src/cli.ts run --source logcorrelation --logcorrelation-report ~/Sagentix-records/log-correlation \
+  --endpoint https://<sos-app host> --key-id <key id> --key sagentix-collector.pem --dry-run
+```
+
+In a config file: `"sources": { "logcorrelation": { "logcorrelation-report": ["/path/to/records"] } }`.
+
+| Check (`logcorrelation.`…) | What passes |
+| --- | --- |
+| `ran_recently` | The newest record is at most 26 hours old and every source in it is `ok`, or not `ok` with a reviewed reason |
+| `no_unexplained_flags` | No flag in that record is `unexplained`; skipped when the record is too old to describe today |
+
 ### Stripe
 
 **Create:** in the Stripe Dashboard (live mode), Developers > API keys > **Create restricted key**, with every permission left at **None** except **Webhook Endpoints: Read**. A secret key (`sk_live_…`, `sk_test_…`) is refused before any request: it can do anything in the account and cannot be narrowed (docs.stripe.com/keys, read 2026-11-02).
@@ -740,7 +760,7 @@ Left out: enforcement of security keys as the only second factor. The Directory 
 
 ### GitHub
 
-**Create:** a fine-grained personal access token owned by an organization owner, scoped to the organization and all its repositories, with *read* on Organization **Administration** and **Members**, and Repository **Metadata**, **Administration**, **Contents**, **Dependabot alerts** and **Code scanning alerts**. A GitHub App installation token with the same read permissions works too. A fine-grained token belongs to one owner, so a repository named with `--github-also-repo` reads with `GITHUB_TOKEN_<OWNER>` (the owner in upper case, other characters `_`, for example `GITHUB_TOKEN_STEPHANERABY1`) when that variable is set, else with `GITHUB_TOKEN`; give it the same repository permissions, read-only. Some fields show only to privileged callers: `two_factor_requirement_enabled`, `default_repository_permission`, `members_can_create_public_repositories` and `members_can_change_repo_visibility` to organization owners ("To see the full details about an organization, the authenticated user must be an organization owner", docs.github.com/rest/orgs/orgs#get-an-organization, read 2026-10-20), `security_and_analysis` to repository admins. A token whose owner lacks the role gets `skipped` for those checks.
+**Create:** a fine-grained personal access token owned by an organization owner, scoped to the organization and all its repositories, with *read* on Organization **Administration** and **Members**, and Repository **Metadata**, **Administration**, **Contents**, **Dependabot alerts**, **Code scanning alerts**, **Actions** (deployment environments) and **Secret scanning alerts** (open alerts, asked with `hide_secret=true`). A GitHub App installation token with the same read permissions works too. A fine-grained token belongs to one owner, so a repository named with `--github-also-repo` reads with `GITHUB_TOKEN_<OWNER>` (the owner in upper case, other characters `_`, for example `GITHUB_TOKEN_STEPHANERABY1`) when that variable is set, else with `GITHUB_TOKEN`; give it the same repository permissions, read-only. Some fields show only to privileged callers: `two_factor_requirement_enabled`, `default_repository_permission`, `members_can_create_public_repositories` and `members_can_change_repo_visibility` to organization owners ("To see the full details about an organization, the authenticated user must be an organization owner", docs.github.com/rest/orgs/orgs#get-an-organization, read 2026-10-20), `security_and_analysis` to repository admins. A token whose owner lacks the role gets `skipped` for those checks.
 
 **Env:** `GITHUB_TOKEN`.
 

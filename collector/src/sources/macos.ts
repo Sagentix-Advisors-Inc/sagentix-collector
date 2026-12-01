@@ -71,7 +71,7 @@ const CMD = {
   firewall: "/usr/libexec/ApplicationFirewall/socketfilterfw", sysadminctl: "/usr/sbin/sysadminctl", pmset: "/usr/bin/pmset",
   defaults: "/usr/bin/defaults", softwareupdate: "/usr/sbin/softwareupdate", ioreg: "/usr/sbin/ioreg", swVers: "/usr/bin/sw_vers",
   ccc: "/Applications/Carbon Copy Cloner.app/Contents/MacOS/ccc", diskutil: "/usr/sbin/diskutil", cat: "/bin/cat",
-  profiles: "/usr/bin/profiles",
+  profiles: "/usr/bin/profiles", mdatp: "/usr/local/bin/mdatp",
 } as const;
 const BZ = "/Library/Backblaze.bzpkg/bzdata";
 
@@ -315,8 +315,33 @@ async function removableMedia(sh: (c: string, a: string[], t?: number) => Promis
   const ext = mp.code === 0 && isPlist(mp.stdout) ? mp.stdout.match(/<key>harddisk-external<\/key>\s*<array>([\s\S]*?)<\/array>/)?.[1] : undefined;
   const vals = ext ? [...ext.matchAll(/<string>([^<]+)<\/string>/g)].map((m) => m[1]) : [];
   if (vals.some((v) => v === "deny" || v === "read-only"))
-    out.add("removable_media_restricted", "pass", `MDM enrollment: ${mdm}; managed mount-controls harddisk-external is [${vals.join(", ")}]; "deny" or "read-only" required`);
-  else out.add("removable_media_restricted", "skipped", `MDM enrollment: ${mdm}; ${vals.length ? `managed mount-controls harddisk-external is [${vals.join(", ")}], which neither denies nor makes external disks read-only, and` : "no managed mount-controls payload is visible, and"} a Disk Management declaration (Restrictions.ExternalStorage) cannot be read without root`);
+    { out.add("removable_media_restricted", "pass", `MDM enrollment: ${mdm}; managed mount-controls harddisk-external is [${vals.join(", ")}]; "deny" or "read-only" required`); return; }
+  const dc = await defenderDeviceControl(sh);
+  if (dc) { out.add("removable_media_restricted", dc.ok ? "pass" : "skipped", `MDM enrollment: ${mdm}; ${dc.detail}`); if (dc.ok) return; }
+  if (!dc) out.add("removable_media_restricted", "skipped", `MDM enrollment: ${mdm}; ${vals.length ? `managed mount-controls harddisk-external is [${vals.join(", ")}], which neither denies nor makes external disks read-only, and` : "no managed mount-controls payload is visible, and"} a Disk Management declaration (Restrictions.ExternalStorage) cannot be read without root`);
+}
+
+// Microsoft Defender for Endpoint device control (2026-12-01, Sagentix's own Mac: Intune + Defender for Business). The
+// policy is a JSON document of groups, rules and settings (learn.microsoft.com/defender-endpoint/mac-device-control-overview,
+// updated 2026-09-19, read 2026-12-01); `mdatp device-control policy preferences|rules|groups list --output json` prints
+// the one in force without root (run 2026-12-01, Defender 101.26092.0012). Restricted when the removable-media feature is
+// on and either the default enforcement is "deny", or a rule denies write to a group whose query names primaryId
+// removable_media_devices. Groups the rule excludes are the owner's allow-list, counted in the detail, not judged.
+export async function defenderDeviceControl(sh: (c: string, a: string[], t?: number) => Promise<Run>): Promise<{ ok: boolean; detail: string } | undefined> {
+  const q = async (what: string) => { const r = await sh(CMD.mdatp, ["device-control", "policy", what, "list", "--output", "json"]); if (r.missing || r.code !== 0) return undefined; try { return JSON.parse(r.stdout) as unknown; } catch { return undefined; } };
+  const prefs = await q("preferences");
+  if (!prefs || typeof prefs !== "object") return undefined;
+  const p = prefs as { features?: { removableMedia?: { disable?: boolean } }; global?: { defaultEnforcement?: string } };
+  const on = p.features?.removableMedia?.disable === false;
+  const def = p.global?.defaultEnforcement ?? "allow";
+  const rules = ((await q("rules")) ?? []) as { name?: string; includeGroups?: string[]; excludeGroups?: string[]; entries?: { $type?: string; access?: string[]; enforcement?: { $type?: string } }[] }[];
+  const groups = ((await q("groups")) ?? []) as { id?: string; query?: unknown }[];
+  const allMedia = new Set(groups.filter((g) => JSON.stringify(g.query ?? "").includes('"removable_media_devices"')).map((g) => g.id));
+  const denying = Array.isArray(rules) ? rules.filter((r) => (r.includeGroups ?? []).some((g) => allMedia.has(g))
+    && (r.entries ?? []).some((e) => e.$type === "removableMedia" && e.enforcement?.$type === "deny" && (e.access ?? []).includes("write"))) : [];
+  const allow = denying.reduce((n, r) => n + (r.excludeGroups?.length ?? 0), 0);
+  const ok = on && (def === "deny" || denying.length > 0);
+  return { ok, detail: `Microsoft Defender device control: removable media feature ${on ? "on" : "off"}, default enforcement "${def}", ${denying.length} rule(s) denying write to all removable media${allow ? ` with ${allow} excluded group(s) (the owner's approved devices)` : ""}; the feature on and a default "deny" or such a rule required` };
 }
 
 export const macos: Source = {

@@ -1,0 +1,21 @@
+{
+ "source": "logcorrelation",
+ "title": "Log correlation record (format sagentix-log-correlation/1): the daily correlation of several audit logs into one timeline with explained and unexplained flags",
+ "readScopes": [
+  "None for the collector: it reads the record file. The correlation job holds the read rights to each log it correlates (for Sagentix's own job: a read-only Cloudflare token for the account audit log, an AWS role with SecurityAudit for CloudTrail lookup-events, GitHub read access, a SELECT on the audit table)."
+ ],
+ "checks": [
+  {
+   "id": "logcorrelation.ran_recently",
+   "title": "Audit logs from every source were correlated into one reviewed timeline within the last 26 hours",
+   "scope": "The newest record of the correlation job: its run time and each log source's status; a source that could not be read passes only with a reviewed reason in the record. Which sources the job reads is the job's own configuration.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "logcorrelation.no_unexplained_flags",
+   "title": "Every flag the correlation raised (unmatched deploy, new token, role change, key change, root use, audit-trail change, unknown address) is explained",
+   "scope": "The flags of the newest record, when it is at most 26 hours old: each matched to a release run, a runbook or a reviewed allowlist entry, or still open. Whether the explanations are right is the reviewer's judgement, not the collector's.",
+   "evidenceType": "Audit Record"
+  }
+ ]
+}

@@ -15,7 +15,9 @@
   "Access: Organizations, Identity Providers, and Groups Read",
   "Zero Trust Read",
   "Workers R2 Storage Read",
-  "Cloudflare Tunnel Read"
+  "Cloudflare Tunnel Read",
+  "AI Gateway Read",
+  "Workers Scripts Read"
  ],
  "checks": [
   {
@@ -208,6 +210,36 @@
    "id": "cloudflare.tunnels_behind_access",
    "title": "Every public hostname of a Cloudflare Tunnel is behind Cloudflare Access",
    "scope": "Remotely managed tunnels: each ingress hostname requires Access at the tunnel or matches an Access application's domain; locally managed tunnels are skipped. Needs Cloudflare Tunnel Read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.r2_retention_lock",
+   "title": "At least one R2 bucket keeps its objects under a retention lock",
+   "scope": "Account-level: an enabled bucket lock rule (Age, Date or Indefinite) on any bucket; the detail names the locked buckets and their retention. Which bucket holds the audit archive or the backups is not judged. Source: developers.cloudflare.com/api/resources/r2/subresources/buckets/subresources/locks/methods/get/ (read 2026-11-30).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.ai_gateway_authenticated",
+   "title": "Every AI Gateway requires an authentication token",
+   "scope": "Each gateway's authentication setting; a gateway without it accepts any caller who knows its URL. Needs AI Gateway Read. Source: developers.cloudflare.com/api/resources/ai_gateway/methods/list/ (read 2026-11-30).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.ai_gateway_logging",
+   "title": "Every AI Gateway keeps logs of its requests",
+   "scope": "Each gateway's collect_logs setting (logpush reported, not judged). Whether anyone reviews the logs is not shown. Needs AI Gateway Read. Source: developers.cloudflare.com/api/resources/ai_gateway/methods/list/ (read 2026-11-30).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.ai_gateway_output_filtered",
+   "title": "Every AI Gateway screens model responses (DLP or guardrails)",
+   "scope": "Each gateway: a DLP policy that checks responses, or a guardrail category set to FLAG or BLOCK on responses. Which profiles or categories are chosen is not judged. Needs AI Gateway Read. Sources: developers.cloudflare.com/api/resources/ai_gateway/methods/list/ and developers.cloudflare.com/ai-gateway/features/dlp/ (both read 2026-11-30).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "cloudflare.workers_no_plaintext_secrets",
+   "title": "No Worker keeps a credential in a plain-text variable",
+   "scope": "Each Worker's bindings: a plain_text or json binding whose name reads like a credential (TOKEN, SECRET, API_KEY ...) fails. Names and types only; a value is never read into a result. Needs Workers Scripts Read. Source: developers.cloudflare.com/api/resources/workers/subresources/scripts/subresources/script_and_version_settings/methods/get/ (read 2026-11-30).",
    "evidenceType": "Configuration"
   }
  ]

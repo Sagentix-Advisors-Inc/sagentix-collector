@@ -252,7 +252,7 @@ test("doctor: every source passes against the recorded replies, and nothing is s
   assert.equal(r.posts, 0, "no push");
   assert.equal(r.channel, 0, "no check-in, no report sent");
   assert.ok(!existsSync(join(r.dir, REPORT_FILE)), "no run report written");
-  assert.match(r.stdout, /^collector doctor: 45 source\(s\); read-only checks, nothing collected or sent/);
+  assert.match(r.stdout, /^collector doctor: 46 source\(s\); read-only checks, nothing collected or sent/);
   assert.doesNotMatch(r.stdout, /\bFAIL\b/);
   assert.match(r.stdout, /okta\n  PASS  credentials +OKTA_DOMAIN/);
   // Least privilege (W4-04): the recorded setup uses a domain-wide delegation key and a full_access Resend key, and the

@@ -33,9 +33,13 @@ export type Route = HttpReply | ((req: AwsRequest) => HttpReply);
 export const SSE = xml(`<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>aws:kms</SSEAlgorithm></ApplyServerSideEncryptionByDefault><BucketKeyEnabled>true</BucketKeyEnabled></Rule></ServerSideEncryptionConfiguration>`);
 export const ALL_USERS = "http://acs.amazonaws.com/groups/global/AllUsers";
 export const aclXml = (grantees: string[]) => xml(`<AccessControlPolicy><Owner><ID>o</ID></Owner><AccessControlList><Grant><Grantee><ID>o</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant>${grantees.map((u) => `<Grant><Grantee><URI>${u}</URI></Grantee><Permission>READ</Permission></Grant>`).join("")}</AccessControlList></AccessControlPolicy>`);
-/** One bucket's sub-resources, by query: ?encryption, ?publicAccessBlock, ?policyStatus, ?acl. */
-export const bucket = (o: { pab?: HttpReply; policyPublic?: boolean; acl?: string[] } = {}): Route => (req) => {
+export const LOCKED = xml(`<ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention><Mode>COMPLIANCE</Mode><Days>35</Days></DefaultRetention></Rule></ObjectLockConfiguration>`);
+export const NO_LOCK = xmlErr(404, "ObjectLockConfigurationNotFoundError", "Object Lock configuration does not exist for this bucket");
+/** One bucket's sub-resources, by query: ?encryption, ?publicAccessBlock, ?policyStatus, ?acl, ?object-lock, ?versioning. */
+export const bucket = (o: { pab?: HttpReply; policyPublic?: boolean; acl?: string[]; lock?: HttpReply; versioning?: string } = {}): Route => (req) => {
   if ("encryption" in req.query) return SSE;
+  if ("object-lock" in req.query) return o.lock ?? LOCKED;
+  if ("versioning" in req.query) return xml(`<VersioningConfiguration>${o.versioning === "" ? "" : `<Status>${o.versioning ?? "Enabled"}</Status>`}</VersioningConfiguration>`);
   if ("publicAccessBlock" in req.query) return o.pab ?? xmlErr(404, "NoSuchPublicAccessBlockConfiguration", "The public access block configuration was not found");
   if ("policyStatus" in req.query) return o.policyPublic === undefined ? xmlErr(404, "NoSuchBucketPolicy", "The bucket policy does not exist") : xml(`<PolicyStatus><IsPublic>${o.policyPublic}</IsPublic></PolicyStatus>`);
   if ("acl" in req.query) return aclXml(o.acl ?? []);

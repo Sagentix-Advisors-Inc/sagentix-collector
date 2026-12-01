@@ -46,6 +46,12 @@
    "title": "The Vercel Firewall is on for the project",
    "scope": "Each project's firewall switch; the rules it runs are not judged.",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "vercel.rollback_available",
+   "title": "An earlier production deployment is kept, so production can be rolled back",
+   "scope": "At least two Ready production deployments listed for each project (the current one and an earlier one). Whether a rollback was ever practised is not shown. Sources: vercel.com/docs/rest-api/deployments/list-deployments and vercel.com/docs/deployment-retention (read 2026-11-30).",
+   "evidenceType": "Configuration"
   }
  ]
 }

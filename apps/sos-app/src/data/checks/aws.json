@@ -166,6 +166,12 @@
    "title": "A restore from AWS Backup completed within the restore-test period (default one year)",
    "scope": "ListRestoreJobs (GET /restore-jobs/?createdAfter=, backup:ListRestoreJobs) in each region given, over --aws-restore-test-days (default 365): at least one COMPLETED restore job, which AWS Backup restore testing plans also write. A restore test done another way is recorded with the restore-test record.",
    "evidenceType": "Log"
+  },
+  {
+   "id": "aws.s3_object_lock_in_use",
+   "title": "At least one S3 bucket is versioned and keeps objects under an Object Lock retention",
+   "scope": "Account-level: a bucket with ObjectLockEnabled, a DefaultRetention rule (mode and days or years) and versioning Enabled (s3:GetBucketObjectLockConfiguration, s3:GetBucketVersioning, both in SecurityAudit). Which bucket holds backups or logs is not judged; the detail names the locked ones. Sources: docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html and API_GetBucketVersioning.html (read 2026-11-30).",
+   "evidenceType": "Configuration"
   }
  ]
 }

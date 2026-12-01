@@ -10,7 +10,7 @@ import { parseXml, deepText } from "../src/sources/aws/xml.ts";
 import type { HttpReply } from "../src/sources/shared-cloud.ts";
 import type { OptionValue, Result } from "../src/types.ts";
 import { NOW, inDays } from "./helpers.ts";
-import { ACCT, xml, json, xmlErr, ec2Err, jsonErr, report, ROOT_ROW, userRow, sgXml, perm, rdsXml, pab, SSE, ALL_USERS, aclXml, bucket, instancesXml, patchItem, strong, keyOf, fakeAws, type Route } from "./fixtures/cloud/aws.ts";
+import { ACCT, xml, json, xmlErr, ec2Err, jsonErr, report, ROOT_ROW, userRow, sgXml, perm, rdsXml, pab, SSE, ALL_USERS, aclXml, bucket, NO_LOCK, instancesXml, patchItem, strong, keyOf, fakeAws, type Route } from "./fixtures/cloud/aws.ts";
 
 async function run(t: AwsTransport | null, opts: Record<string, OptionValue> = {}, env: NodeJS.ProcessEnv = {}): Promise<Result[]> {
   return aws.run({ opts, env, clients: { aws: t }, now: NOW, warn: () => {} });
@@ -30,6 +30,7 @@ const FAILS: Record<string, Record<string, Route>> = {
   config_recorder_on: { "config DescribeConfigurationRecorderStatus": json({ ConfigurationRecordersStatus: [{ name: "default", recording: false }] }) },
   s3_account_public_access_block: { "s3 GET /v20180820/configuration/publicAccessBlock": pab(false) },
   s3_bucket_encryption: { "s3 GET /logs": xmlErr(404, "ServerSideEncryptionConfigurationNotFoundError", "The server side encryption configuration was not found") },
+  s3_object_lock_in_use: { "s3 GET /logs": bucket({ lock: NO_LOCK }) },
   ebs_encryption_default: { "ec2 GetEbsEncryptionByDefault": xml(`<GetEbsEncryptionByDefaultResponse><ebsEncryptionByDefault>false</ebsEncryptionByDefault></GetEbsEncryptionByDefaultResponse>`) },
   rds_encrypted: { "rds DescribeDBInstances": rdsXml(false, false, 7) },
   rds_not_public: { "rds DescribeDBInstances": rdsXml(true, true, 7) },
@@ -341,4 +342,28 @@ test("ssm_patch_compliance: an instance Patch Manager never scanned fails; no ru
   assert.equal(di.query["Filter.1.Name"], "instance-state-name");
   const idle = of(await run(fakeAws({ "ec2 DescribeInstances": instancesXml() })), "ssm_patch_compliance");
   assert.equal(idle[0].result, "skipped");
+});
+
+test("AWS Backup with no protected resource skips both backup checks; a protected one with no job still fails (P13, 2026-11-30)", async () => {
+  const empty = { "backup GET /backup-jobs/": json({ BackupJobs: [] }), "backup GET /restore-jobs/": json({ RestoreJobs: [] }), "backup GET /resources/": json({ Results: [] }) };
+  const rs = await run(fakeAws(empty));
+  for (const c of ["backup_jobs_succeeded", "restore_tested"]) {
+    const mine = of(rs, c);
+    assert.ok(mine.length >= 1 && mine.every((r) => r.result === "skipped"), `${c}: ${JSON.stringify(mine)}`);
+    assert.match(mine[0].detail, /protects no resource/);
+  }
+  const guarded = { ...empty, "backup GET /resources/": json({ Results: [{ ResourceArn: "arn:aws:rds:ca-central-1:1:db:db1" }] }) };
+  const rs2 = await run(fakeAws(guarded));
+  for (const c of ["backup_jobs_succeeded", "restore_tested"]) assert.ok(of(rs2, c).some((r) => r.result === "fail"), c);
+});
+
+test("s3_object_lock_in_use: Object Lock without versioning Enabled does not count; an unreadable configuration is skipped", async () => {
+  const unversioned = of(await run(fakeAws({ "s3 GET /logs": bucket({ versioning: "Suspended" }) })), "s3_object_lock_in_use")[0];
+  assert.equal(unversioned.result, "fail");
+  const never = of(await run(fakeAws({ "s3 GET /logs": bucket({ versioning: "" }) })), "s3_object_lock_in_use")[0];
+  assert.equal(never.result, "fail");
+  const good = of(await run(fakeAws()), "s3_object_lock_in_use")[0];
+  assert.match(good.detail, /logs: COMPLIANCE 35 days/);
+  const denied = of(await run(fakeAws({ "s3 GET /logs": bucket({ lock: xmlErr(403, "AccessDenied", "Access Denied") }) })), "s3_object_lock_in_use")[0];
+  assert.equal(denied.result, "skipped");
 });

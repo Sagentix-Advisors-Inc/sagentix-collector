@@ -185,8 +185,8 @@ test("a revoked sign-in (invalid_grant) skips every check with the way to mend i
   assert.ok(rs.length > 0);
   for (const r of rs) {
     assert.equal(r.result, "skipped");
-    // Drive sharing reads the Policy API, which the sign-in never asks for (2026-10-20): it says so instead.
-    assert.match(r.detail, r.check.endsWith("drive_external_sharing_restricted") ? /browser sign-in does not ask for/ : /invalid_grant: the sign-in was revoked or has expired; run `collector google-login` again/);
+    // Drive sharing and session length read the Policy API, which the sign-in never asks for (2026-10-20): they say so instead.
+    assert.match(r.detail, /drive_external_sharing_restricted|session_length_limited/.test(r.check) ? /browser sign-in does not ask for/ : /invalid_grant: the sign-in was revoked or has expired; run `collector google-login` again/);
   }
 });
 

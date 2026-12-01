@@ -143,3 +143,17 @@ test("removable media: managed but no visible restriction is skipped, never fail
   const readOnly = byCheck(await runMacos(fake({ "/usr/bin/defaults export /Library/Managed Preferences/com.apple.systemuiserver -": ok(MOUNT_CONTROLS(["read-only"])) }).exec, O, NOW));
   assert.equal(readOnly.removable_media_restricted.result, "pass");
 });
+
+test("removable media: Microsoft Defender device control that denies all removable media (an allow-list excluded) passes; feature off does not", async () => {
+  const dc = (disable: boolean, deny = true) => ({
+    "/usr/bin/defaults export /Library/Managed Preferences/com.apple.systemuiserver -": { code: 1, stdout: "", stderr: "Domain does not exist" },
+    "/usr/local/bin/mdatp device-control policy preferences list --output json": ok(JSON.stringify({ features: { removableMedia: { disable } }, global: { defaultEnforcement: "allow" } })),
+    "/usr/local/bin/mdatp device-control policy groups list --output json": ok(JSON.stringify([{ id: "g1", query: { $type: "all", clauses: [{ $type: "primaryId", value: "removable_media_devices" }] } }, { id: "g2", query: { $type: "any", clauses: [{ $type: "serialNumber", value: "S1" }] } }])),
+    "/usr/local/bin/mdatp device-control policy rules list --output json": ok(JSON.stringify([{ name: "r", includeGroups: ["g1"], excludeGroups: ["g2"], entries: [{ $type: "removableMedia", access: ["read", "write", "execute"], enforcement: { $type: deny ? "deny" : "auditDeny" } }] }])),
+  });
+  const on = byCheck(await runMacos(fake(dc(false)).exec, O, NOW));
+  assert.equal(on.removable_media_restricted.result, "pass", on.removable_media_restricted.detail);
+  assert.match(on.removable_media_restricted.detail, /1 rule\(s\) denying write.*1 excluded group/);
+  assert.equal(byCheck(await runMacos(fake(dc(true)).exec, O, NOW)).removable_media_restricted.result, "skipped");
+  assert.equal(byCheck(await runMacos(fake(dc(false, false)).exec, O, NOW)).removable_media_restricted.result, "skipped");
+});
