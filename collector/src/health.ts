@@ -97,6 +97,12 @@ export function observeDate(f: typeof fetch, now: () => Date = () => new Date())
 
 // ── Each source's health, after a run ─────────────────────────────────────────────────────────────
 
+/** Calls of a source the provider answered without an error status (2xx or 3xx). */
+export function answered(rec: RunRecorder, source: string): number {
+  const st = rec.stats.get(source);
+  return st ? Math.max(0, st.calls - st.httpErrors) : 0;
+}
+
 /** The diagnostics of one source: what it threw, each refused call behind a skipped result, each deprecated call. */
 export function diagnosticsOf(rec: RunRecorder, report: SourceReport, results: readonly Result[]): Diagnostic[] {
   const source = report.name;
@@ -118,8 +124,10 @@ export function diagnosticsOf(rec: RunRecorder, report: SourceReport, results: r
   for (const f of fails) {
     if (f.deprecated || f.status === 410) out.push(classify(undefined, { source, method: f.method, url: f.url, status: f.status, ...(f.deprecated ? { headers: { deprecation: "1" } } : {}) }));
   }
-  // Nothing read and nothing refused: the connector has no credential or input to read from.
-  if (!out.length && report.pass + report.fail === 0 && report.skipped > 0) {
+  // Nothing read and nothing refused: the connector has no credential or input to read from. A connector the provider
+  // answered (a 2xx or 3xx call) read fine and found nothing to judge, such as a Stripe account with no webhook endpoint
+  // (Sagentix's own, 2026-12-01): that is no setup fault.
+  if (!out.length && report.pass + report.fail === 0 && report.skipped > 0 && answered(rec, source) === 0) {
     out.push({ code: "CONFIG_INVALID", owner: "customer", source, hint: hintFor("CONFIG_INVALID", source), frames: [] });
   }
   return dedupe(out);
@@ -133,13 +141,15 @@ export const NOT_BOUGHT: ReadonlySet<string> = new Set(["LICENSE_REQUIRED", "FEA
 /** healthy: read and nothing went wrong (or only refused what was not bought); degraded: read, with faults; failing:
  *  threw, or faults and nothing read; unconfigured: nothing could be read and nothing was refused (no credential, no
  *  input); skipped: nothing at all. */
-export function statusOf(report: SourceReport, diagnostics: readonly Diagnostic[]): ConnectorStatus {
+export function statusOf(report: SourceReport, diagnostics: readonly Diagnostic[], answeredCalls = 0): ConnectorStatus {
   const judged = report.pass + report.fail;
   if (report.error) return "failing";
   const faults = diagnostics.filter((d) => d.code !== "CONFIG_INVALID");
   if (faults.some((d) => !NOT_BOUGHT.has(d.code))) return judged > 0 ? "degraded" : "failing";
   if (faults.length && judged === 0) return "failing";
   if (judged > 0) return "healthy";
+  // Read, answered, nothing to judge and nothing refused (2026-12-01).
+  if (answeredCalls > 0 && !faults.length) return "healthy";
   return report.skipped > 0 ? "unconfigured" : "skipped";
 }
 
@@ -155,7 +165,7 @@ export function sourceHealth(rec: RunRecorder, names: readonly string[], results
     if (!report) continue;
     const st = rec.stats.get(name) ?? { calls: 0, retries: 0, httpErrors: 0 };
     const diagnostics = diagnosticsOf(rec, report, results);
-    const status = statusOf(report, diagnostics);
+    const status = statusOf(report, diagnostics, answered(rec, name));
     Object.assign(report, { status, calls: st.calls, retries: st.retries, httpErrors: { ...(st.byStatus ?? {}) }, diagnostics });
     const before = previous.find((p) => p.source === name);
     const error = primary(diagnostics);

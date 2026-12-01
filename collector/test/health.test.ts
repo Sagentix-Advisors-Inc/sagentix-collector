@@ -180,6 +180,10 @@ test("status: healthy, degraded, failing, unconfigured and skipped", () => {
   assert.equal(statusOf(rep({ skipped: 3 }), [cfg]), "unconfigured");
   assert.equal(statusOf(rep({ skipped: 3 }), []), "unconfigured");
   assert.equal(statusOf(rep(), []), "skipped");
+  // Answered and nothing to judge (2026-12-01, a Stripe account with no webhook endpoint): healthy, not unconfigured.
+  assert.equal(statusOf(rep({ skipped: 2 }), [], 1), "healthy");
+  assert.equal(statusOf(rep({ skipped: 2 }), [perm], 1), "failing");
+  assert.equal(statusOf(rep({ skipped: 2 }), [], 0), "unconfigured");
   // Not bought (2026-11-29): Entra's report without P1, GitHub code scanning off. Healthy if something was read.
   const lic = classify(undefined, { source: "entra", status: 403, message: "HTTP 403: Tenant is not a B2C tenant and doesn't have premium license" });
   const off = classify(undefined, { source: "github", status: 403, message: "Code scanning is not enabled for this repository." });
