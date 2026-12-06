@@ -42,6 +42,11 @@ import { OWNER, classify, codeForRefusal, diagnosticLine, hintFor } from "./diag
 import { noteCheckin, noteRun, observeDate, readHealth, sourceHealth } from "./health.ts";
 import { PROBES, doctorHint, type Check } from "./doctor.ts";
 import { agent } from "./agent.ts";
+import { EVENTS_PATH, FORWARDS, bodies, readAll, readState, writeState, type Clients as ForwardClients } from "./forward.ts";
+import { ENTRA_ENV, entraFromEnv } from "./sources/entra.ts";
+import { GOOGLE_ENV, googleFromEnv } from "./sources/google_workspace.ts";
+import { TOKEN_ENV as CF_TOKEN_ENV, fetchCloudflareApi } from "./sources/cloudflare/api.ts";
+import { signedPost } from "./channel.ts";
 import { VAULT_FILE, Vault, keyHolderFor, runEnv, type KeyHolder } from "./vault.ts";
 import { applyRefs } from "./refs.ts";
 import { credentialsIn, settingsOf, vaultBridge } from "./deliveries.ts";
@@ -130,6 +135,8 @@ function usage(sources: readonly Source[]): string {
   collector google-login --client <Desktop app client JSON> [--token sagentix-google-token.json] [--port <n>] [--login-hint <email>] [--no-browser]
   collector doctor --config collector.config.json [--source <name>]   checks each source's credentials and permissions; collects and sends nothing
   collector rotate-key --config collector.config.json   a new key pair for the same key id, registered with the current key's signature
+  collector forward --config collector.config.json   sends the audit logs of entra, google_workspace and cloudflare to
+                sos-app's log correlation (read only; the agent runs it every 5 minutes while log correlation is on)
   collector run --endpoint <url> --key-id <id> [--key <pem file>] --source ${sources.map((s) => s.name).join("|")}[,...]
                 [source options] [--catalog <checks dir>] [--dry-run] [--out <file>]
                 [--concurrency <1-${MAX_CONCURRENCY}, default ${DEFAULT_CONCURRENCY}>] [--http-timeout <seconds, default ${DEFAULT_HTTP_TIMEOUT_S}>] [--verbose] [--debug]
@@ -622,6 +629,64 @@ export async function policiesCommand(argv: string[], deps: Deps): Promise<numbe
   return count("refused") === out.length ? EXIT.refused : EXIT.ok;
 }
 
+/** The service account's own address in a Google key file, or nothing. */
+function saEmail(file: string | undefined): string | undefined {
+  if (!file) return undefined;
+  try { const k = JSON.parse(readFileSync(file, "utf8")) as { client_email?: unknown }; return typeof k.client_email === "string" ? k.client_email : undefined; }
+  catch { return undefined; }
+}
+
+/**
+ * `collector forward`: the audit logs of the configured sources that have a forwarder (src/forward.ts FORWARDS), read
+ * from the cursor beside the config and sent to sos-app's log correlation, signed v2 (POST /api/collect/events). The
+ * cursor moves only for a source read without error and only once sos-app took every body. sos-app answers 409
+ * LOGCORR_OFF while the organization has log correlation off: nothing is sent and the exit is 3.
+ */
+export async function forward(argv: string[], deps: Deps): Promise<number> {
+  const parsed = parseRunArgs(argv, deps);
+  if (typeof parsed === "number") return parsed;
+  const { values, configPath } = parsed;
+  if (typeof values.endpoint !== "string") { deps.err("--endpoint is required (the sos-app origin)."); return EXIT.usage; }
+  let origin: string;
+  try { origin = new URL(collectUrl(values.endpoint, EVENTS_PATH)).origin; } catch (e) { deps.err((e as Error).message); return EXIT.usage; }
+  let pem: string | undefined;
+  if (typeof values.key === "string") {
+    try { pem = readFileSync(values.key, "utf8"); } catch (e) { deps.err(`cannot read --key ${values.key}: ${(e as NodeJS.ErrnoException).code ?? String(e)}`); return EXIT.error; }
+  } else pem = deps.env[KEY_ENV];
+  const keyId = typeof values["key-id"] === "string" ? values["key-id"] : undefined;
+  if (!pem || !keyId) { deps.err(`--key-id and --key (or ${KEY_ENV}) are required.`); return EXIT.usage; }
+  const names = [...new Set(((values.source as string[] | undefined) ?? []).flatMap((x) => x.split(",")).map((x) => x.trim()))].filter((n) => n in FORWARDS);
+  if (!names.length) { deps.err(`forward: no configured source has an audit-log forwarder (${Object.keys(FORWARDS).join(", ")}).`); return EXIT.nothing; }
+  const runner = detectRunner(deps.env), mode = modeOf(deps.env);
+  const dir = configPath ? dirname(resolve(configPath)) : (deps.cwd ?? process.cwd());
+  const { env, cleanup, secrets } = await vaultEnv({ configPath, keyId, dir, runner, deps, note: () => {} });
+  const lineSecrets = [...new Set([...envSecrets(env), ...secrets.filter((v) => v.length >= 6)])].sort((a, b) => b.length - a.length);
+  try {
+    const now = deps.now();
+    const clients: ForwardClients = {
+      ...(names.includes("entra") ? { entra: entraFromEnv(env, deps.fetch) } : {}),
+      ...(names.includes("google_workspace") ? { google: googleFromEnv(env, deps.fetch) } : {}),
+      ...(names.includes("cloudflare") ? { cloudflare: env[CF_TOKEN_ENV] ? fetchCloudflareApi(env[CF_TOKEN_ENV]!, deps.fetch) : `${CF_TOKEN_ENV} is not set` } : {}),
+    };
+    // The collector's own identities: a write by one of them is the AG-04 lead sos-app looks for.
+    const selfIds = [env[ENTRA_ENV.client], saEmail(env[GOOGLE_ENV.keyFile])].filter((x): x is string => !!x);
+    const accounts = ((values.account as string[] | string | undefined) ?? []);
+    const cursors = readState(dir);
+    const reads = await readAll(clients, { sources: names, cloudflareAccounts: (Array.isArray(accounts) ? accounts : [accounts]).flatMap((a) => a.split(",")).map((a) => a.trim()).filter(Boolean),
+      googleCustomer: env[GOOGLE_ENV.customer], selfIds, now, cursors });
+    for (const r of reads) deps.err(scrubText(`forward: ${r.source} ${r.status === "ok" ? `${r.events.length} event(s)` : `error: ${r.error}`}`, lineSecrets));
+    const channel = { origin, keyId, pem, fetch: deps.channel ?? deps.fetch, now: deps.now, ...(deps.channelKeys ? { answerKeys: deps.channelKeys } : {}) };
+    for (const body of bodies(reads, now, mode === "agent" ? 5 : 1440)) {
+      const r = await signedPost(channel, EVENTS_PATH, body);
+      if (r.status === 409 && /LOGCORR_OFF/.test(r.text)) { deps.err("forward: log correlation is off for this organization; nothing sent (an owner or admin turns it on in sos-app, Organization, Log correlation)."); return EXIT.nothing; }
+      if (r.status !== 202) { deps.err(scrubText(`forward: sos-app answered ${r.status}: ${r.text.slice(0, 300)}`, lineSecrets)); return r.status >= 400 && r.status < 500 ? EXIT.refused : EXIT.error; }
+    }
+    writeState(dir, { ...cursors, ...Object.fromEntries(reads.filter((r) => r.status === "ok").map((r) => [r.source, r.cursor])) }, now);
+    deps.out(JSON.stringify({ forwarded: reads.reduce((n, r) => n + r.events.length, 0), sources: reads.map((r) => ({ source: r.source, status: r.status, events: r.events.length })) }));
+    return reads.some((r) => r.status === "error") ? EXIT.error : EXIT.ok;
+  } finally { cleanup(); }
+}
+
 export async function main(argv: string[], deps: Deps = defaultDeps()): Promise<number> {
   const [cmd, ...rest] = argv;
   try {
@@ -633,6 +698,7 @@ export async function main(argv: string[], deps: Deps = defaultDeps()): Promise<
     if (cmd === "policies") return await policiesCommand(rest, deps);
     if (cmd === "doctor" || cmd === "selftest") return await doctorCommand(rest, deps);
     if (cmd === "rotate-key") return await rotateKey(rest, deps);
+    if (cmd === "forward") return await forward(rest, deps);
   } catch (e) {
     deps.err(scrubText(String((e as Error).message ?? e), envSecrets(deps.env)));
     return EXIT.error;

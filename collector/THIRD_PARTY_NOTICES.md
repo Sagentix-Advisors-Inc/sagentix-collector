@@ -317,14 +317,14 @@ SOFTWARE.
 ## OpenSSF Scorecard
 
 - Project: https://github.com/ossf/scorecard
-- Version: 5.6.0 (git tag `v5.6.0`, commit 61e84743356275f6ffca23b1b2f2cb945e19eb96)
+- Version: 5.7.0 (git tag `v5.7.0`, commit d7552fb3cdc05e9f6426177d3328887304fce554)
 - Licence: Apache License 2.0
 - Copyright: Copyright 2020 OpenSSF Scorecard Authors (as stated in Scorecard's LICENSE file)
 - Used for: the runner image bundles `scorecard` so a job can write the JSON result (`--format=json`) that the `scorecard` source (`src/sources/scorecard.ts`) reads.
-- Built from source: the runner image fetches the tag `v5.6.0` (commit 61e84743356275f6ffca23b1b2f2cb945e19eb96) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
+- Built from source: the runner image fetches the tag `v5.7.0` (commit d7552fb3cdc05e9f6426177d3328887304fce554) and compiles it with Go 1.27.3 (see Go below), raising modules to the floors in `collector/runner/go-module-fixes.txt`. Changes: none to the project's own source; `go.mod` and `go.sum` move only where a floor applies.
 - Scorecard ships no NOTICE file at this tag.
 
-The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v5.6.0` differs only in its appendix, which carries the copyright line above.
+The licence terms (sections 1 to 9 and the end of terms) are identical, word for word, to the Apache License 2.0 text reproduced under Prowler above; the file at `v5.7.0` differs only in its appendix, which carries the copyright line above.
 
 ## Open Policy Agent (OPA)
 

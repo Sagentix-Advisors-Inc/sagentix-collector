@@ -21,6 +21,10 @@ import type { Deps } from "./cli.ts";
 
 export const PING_MS = 50_000;
 export const CHECKIN_MS = 6 * 3600_000;
+/** Log correlation (SIEM P07, 2026-12-06): the audit-log forward (src/forward.ts) every 5 minutes; while sos-app says
+ *  log correlation is off (exit 3), once an hour. */
+export const FORWARD_MS = 5 * 60_000;
+export const FORWARD_OFF_MS = 60 * 60_000;
 export const BACKOFF_MIN_MS = 1000;
 export const BACKOFF_MAX_MS = 5 * 60_000;
 // cli.ts beside this file in the repository, cli.js in the npm package (tsc output): the same extension as this one.
@@ -162,6 +166,8 @@ export interface SocketLike {
 export interface AgentIo {
   socket(url: string): SocketLike;
   spawnRun(configPath: string, env: NodeJS.ProcessEnv): ChildRun;
+  /** `collector forward --config`, the audit-log forward (src/forward.ts). Optional: without it the agent forwards nothing. */
+  spawnForward?(configPath: string, env: NodeJS.ProcessEnv): ChildRun;
   /** Calls `stop` once on SIGINT or SIGTERM. */
   onStop(stop: () => void): void;
   setTimeout(f: () => void, ms: number): unknown;
@@ -223,6 +229,12 @@ export function realAgentIo(): AgentIo {
       // same Node and flags this agent runs with (process.execArgv). Inside the runner image there is no script.
       const [cmd, args] = runCommand(configPath, existsSync);
       const child = spawn(cmd, args, { stdio: "inherit", cwd: dirname(resolve(configPath)), env: { ...env, [MODE_ENV]: "agent" } });
+      const exit = new Promise<number | null>((res, rej) => { child.once("error", rej); child.once("exit", (code) => res(code)); });
+      return { exit, kill: () => { child.kill("SIGTERM"); } };
+    },
+    spawnForward(configPath, env) {
+      const child = spawn(process.execPath, [...process.execArgv, CLI_PATH, "forward", "--config", configPath],
+                          { stdio: "inherit", cwd: dirname(resolve(configPath)), env: { ...env, [MODE_ENV]: "agent" } });
       const exit = new Promise<number | null>((res, rej) => { child.once("error", rej); child.once("exit", (code) => res(code)); });
       return { exit, kill: () => { child.kill("SIGTERM"); } };
     },
@@ -343,6 +355,8 @@ export async function agent(argv: string[], deps: Deps, io: AgentIo = realAgentI
     stopping = true;
     log(code === EXIT_UPDATE ? "agent: stopping for the update" : "agent: stopping");
     io.clearInterval(periodic);
+    if (forwarding !== undefined) io.clearInterval(forwarding);
+    fwdChild?.kill();
     if (ping !== undefined) io.clearInterval(ping);
     if (retry !== undefined) io.clearTimeout(retry);
     session.stop();
@@ -350,6 +364,16 @@ export async function agent(argv: string[], deps: Deps, io: AgentIo = realAgentI
     resolveDone(code);
   }
   const periodic = io.setInterval(() => { void doCheckin(); }, CHECKIN_MS);
+  // The audit-log forward: one child at a time; after an "off" answer, the next try waits FORWARD_OFF_MS.
+  let fwdChild: ChildRun | undefined, offUntil = 0;
+  const forwardTick = () => {
+    if (stopping || fwdChild || !io.spawnForward || Date.now() < offUntil) return;
+    let child: ChildRun;
+    try { child = io.spawnForward(configPath, deps.env); } catch (e) { log(`agent: forward could not start: ${String((e as Error)?.message ?? e)}`); return; }
+    fwdChild = child;
+    child.exit.then((code) => { if (code === 3) offUntil = Date.now() + FORWARD_OFF_MS; }, () => {}).finally(() => { fwdChild = undefined; });
+  };
+  const forwarding = io.spawnForward ? io.setInterval(forwardTick, FORWARD_MS) : undefined;
   return new Promise<number>((done) => {
     resolveDone = done;
     io.onStop(() => finish(0));

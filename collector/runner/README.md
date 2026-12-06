@@ -88,7 +88,7 @@ Grype and Syft left because Trivy does both of their jobs here: `trivy image|fs 
 | --- | --- | --- | --- | --- |
 | Trivy | 0.76.2 (`v0.76.2`, built from source) | Apache-2.0 | `trivy image\ | fs\ | config --format json --output /out/trivy.json <target>`; the SBOM with `--format cyclonedx --output /out/sbom.json` | `--source trivy --trivy-report /out/trivy.json`; `--source syft --sbom-file /out/sbom.json` |
 | Gitleaks | 8.30.1 (`v8.30.1`, built from source) | MIT | `gitleaks git --report-format json --report-path /out/gitleaks.json <repo>` | `--source gitleaks --gitleaks-report /out/gitleaks.json` |
-| OpenSSF Scorecard | 5.6.0 (`v5.6.0`, built from source) | Apache-2.0 | `scorecard --repo=<repo> --format=json > /out/scorecard.json` | `--source scorecard --scorecard-result /out/scorecard.json` |
+| OpenSSF Scorecard | 5.7.0 (`v5.7.0`, built from source) | Apache-2.0 | `scorecard --repo=<repo> --format=json > /out/scorecard.json` | `--source scorecard --scorecard-result /out/scorecard.json` |
 | ScubaGoggles | 1.0.1 (PyPI; tag `v1.0.1`) | CC0 1.0 | `scubagoggles gws --credentials <file> -o /out/scuba` | `--source scubagoggles --scubagoggles-results /out/scuba` |
 | OPA | 1.22.4 (`v1.22.4`, built from source) | Apache-2.0 | evaluates ScubaGoggles' Rego, and the `cloudflare` source's `--tofu-state` policies | no source of its own |
 | Cinc Auditor | 7.2.1 (Debian 12 package; InSpec tag `v7.2.1`) | Apache-2.0 | runs the STIG profiles; `/opt/cinc-auditor` | `--source stig --stig-profile <p> --stig-target ssh://…` (the collector runs it) |

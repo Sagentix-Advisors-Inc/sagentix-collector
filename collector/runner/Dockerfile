@@ -13,7 +13,7 @@
 # for the reader; Docker resolves the digest alone. Debian's security fixes arrive by moving a digest, never by an
 # `apt-get upgrade` inside the build: `update_engines.py bases` reads each tag's current digest from Docker Hub and
 # rewrites these lines (engine-updates.yml on every engine update, engine-module-fixes.yml weekly).
-ARG NODE_IMAGE=node:24-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 ARG PYTHON_IMAGE=python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 ARG FETCH_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG PROWLER_VERSION=5.52.0
@@ -35,9 +35,9 @@ ARG TRIVY_COMMIT=3f6334d223b52188324af3b9923b4249cd206652
 # https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
-# https://github.com/ossf/scorecard/releases/tag/v5.6.0
-ARG SCORECARD_VERSION=5.6.0
-ARG SCORECARD_COMMIT=61e84743356275f6ffca23b1b2f2cb945e19eb96
+# https://github.com/ossf/scorecard/releases/tag/v5.7.0
+ARG SCORECARD_VERSION=5.7.0
+ARG SCORECARD_COMMIT=d7552fb3cdc05e9f6426177d3328887304fce554
 # https://github.com/open-policy-agent/opa/releases/tag/v1.22.4
 # ScubaGoggles 1.0.1 asks for OPA v1.18.2 or later (docs/installation/OPA.md at tag v1.0.1).
 ARG OPA_VERSION=1.22.4
