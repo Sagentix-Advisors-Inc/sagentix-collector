@@ -15,6 +15,15 @@ vulnerabilities:
       under Docker's new module paths (no github.com/docker/docker v29.3.1 module), so no floor can reach it. Lift when
       a Kubescape release moves off github.com/docker/docker.
     expired_at: 2026-12-26
+  - id: CVE-2026-92542
+    paths:
+      - "usr/local/bin/kubescape"
+    statement: >-
+      Moby, "Unauthorized traffic injection" (Trivy's title, scan of collector 0.6.0's image, 2026-12-06). Kubescape
+      imports github.com/docker/docker v28.5.2+incompatible as a client library and runs no Docker daemon in the
+      runner; the fixed version Trivy names (25.0.19-0.20260930191804-250d0dd1b699) sorts below v28.5.2, so no floor
+      can reach it, as for CVE-2026-33997 above. Lift when a Kubescape release moves off github.com/docker/docker.
+    expired_at: 2027-01-05
   # Held by an exact pin in an engine's own requirements: lock_python.py could not resolve the floor, so the lock's
   # `# held:` line names it (first seen by apply_python_fixes.py on 2026-10-26). Renewed 2026-11-26 after the image scan
   # of W4-01, with each pin read again on PyPI and the path moved to the engine's own environment under /opt.
