@@ -721,7 +721,7 @@ test("entra: report rows and users without ids are shown as ?; the fallback from
   const REG = "/reports/authenticationMethods/userRegistrationDetails";
   const rs = await en({ [REG]: EN.page([{ isMfaRegistered: false, isAdmin: true, methodsRegistered: [] }, { id: "u1", isMfaRegistered: true, isMfaCapable: true }]),
     "/users": (url) => (url.includes("signInActivity") ? EN.page([{ accountEnabled: true, createdDateTime: daysAgo(400) }]) : url.includes("$filter=") ? EN.page([]) : res(403, { error: { message: "no" } })) });
-  assert.match(one(rs, "entra.mfa_registered").detail, /1 not \(\?\)/);
+  assert.match(one(rs, "entra.mfa_registered").detail, /1 member\(s\) not \(\?\)/);
   assert.match(one(rs, "entra.admins_phishing_resistant").detail, /1 do not \(\?\)/);
   assert.match(one(rs, "entra.stale_accounts").detail, /^1 of 1 enabled account\(s\).*\(\?\)/);
   const cov = one(rs, COV);

@@ -12,8 +12,8 @@
  "checks": [
   {
    "id": "entra.mfa_registered",
-   "title": "Every enabled user has registered an MFA method",
-   "scope": "Registration only; whether MFA is required at sign-in is shown by entra.ca_mfa_all_users or entra.security_defaults.",
+   "title": "Every enabled member has registered an MFA method, and every guest has one or must use MFA at sign-in",
+   "scope": "Members: registration only; whether MFA is required at sign-in is shown by entra.ca_mfa_all_users or entra.security_defaults. A B2B guest registers here only when this tenant first asks for MFA, so a guest with no method passes when an enabled, unconditional, all-apps Conditional Access policy that excludes no guest type makes MFA mandatory for it (2026-12-07, UAT-028).",
    "evidenceType": "Report"
   },
   {

@@ -277,6 +277,44 @@ async function policyScope(p: Obj, dir: Directory): Promise<{ covers: (id: strin
 }
 
 /**
+ * mfa_registered: every member in the registration report has an MFA method registered. A B2B guest signs in with
+ * its home account and registers here only when this tenant first asks for MFA, so a guest with no method yet counts
+ * as covered when an enabled, unconditional, all-apps Conditional Access policy makes MFA mandatory for it (the same
+ * policies users_mfa_covered credits) and the policy excludes no guest type. UAT-028 (2026-12-07,
+ * Sagentix's own tenant): five guests with no sign-in since the MFA policy went on were counted as accounts without MFA.
+ * Sources: userRegistrationDetails userType "member" | "guest" (learn.microsoft.com/graph/api/resources/
+ * userregistrationdetails, read 2026-10-20); conditionalAccessUsers includeUsers "All" covers guests and
+ * excludeGuestsOrExternalUsers takes guest types out (learn.microsoft.com/graph/api/resources/conditionalaccessusers,
+ * read 2026-11-28); B2B guests and MFA: learn.microsoft.com/entra/external-id/authentication-conditional-access.
+ */
+async function mfaRegistered(api: RestApi, out: Emitter<C>, users: Obj[], ca: Ca | undefined) {
+  const id = (u: Obj) => String(u.id ?? "?");
+  const guest = (u: Obj) => String(u.userType ?? "").toLowerCase() === "guest";
+  const without = users.filter((u) => u.isMfaRegistered !== true);
+  const members = without.filter((u) => !guest(u)).map(id);
+  const guests = without.filter(guest).map(id);
+  let covered: string[] = [], credited: string[] = [];
+  if (guests.length && ca) {
+    const dir = new Directory(api, new Set(users.map(id)));
+    const scopes: ((x: string) => boolean)[] = [];
+    for (const p of ca.policies.filter((p) => enabled(p) && allApps(p) && unconditional(p) && mfaMandatory(p))) {
+      if (guestTypes(usersOf(p).excludeGuestsOrExternalUsers).length) continue;
+      const s = await policyScope(p, dir);
+      if ("dropped" in s) continue;
+      scopes.push(s.covers);
+      credited.push(name(p));
+    }
+    covered = guests.filter((g) => scopes.some((f) => f(g)));
+    if (!covered.length) credited = [];
+  }
+  const open = [...members, ...guests.filter((g) => !covered.includes(g))];
+  out.add("mfa_registered", open.length ? "fail" : "pass",
+    `${users.length - without.length} of ${users.length} users in the registration report registered for MFA; ${members.length} member(s) not${firstIds(members)}`
+    + (guests.length ? `; ${guests.length} guest(s) not, ${covered.length} of them required to use MFA at sign-in by ${credited.length ? credited.slice(0, 3).join(", ") : "no credited Conditional Access policy"}${firstIds(guests.filter((g) => !covered.includes(g)))}` : "")
+    + "; every member must register, and every guest must register or be required to use MFA");
+}
+
+/**
  * Every enabled member account has a strong method registered and allowed by policy (isMfaCapable) and is in scope of
  * an MFA requirement: security defaults, or an enabled, unconditional, all-apps Conditional Access policy whose
  * include and exclude lists are resolved to users. Guests and disabled accounts are counted, not judged; accounts named
@@ -382,10 +420,7 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
     out.skip("admins_phishing_resistant", regs.error, "authentication methods registration report");
   } else {
     const users = regs.items.filter(isObj);
-    const without = users.filter((u) => u.isMfaRegistered !== true).map((u) => String(u.id ?? "?"));
     if (!users.length) out.add("mfa_registered", "skipped", "the registration report lists no user");
-    else out.add("mfa_registered", without.length ? "fail" : "pass",
-      `${users.length - without.length} of ${users.length} enabled users registered for MFA; ${without.length} not${firstIds(without)}; all required`);
     const admins = users.filter((u) => u.isAdmin === true);
     const weak = admins.filter((u) => !arr(u.methodsRegistered).some((m) => PHISHING_RESISTANT.test(String(m)))).map((u) => String(u.id ?? "?"));
     if (!admins.length) out.add("admins_phishing_resistant", "skipped", "the registration report flags no user as admin (isAdmin)");
@@ -445,6 +480,8 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
   else if (!ca) out.add("security_defaults", "skipped", "security defaults are off and Conditional Access is not readable, so the replacement cannot be seen");
   else out.add("security_defaults", ca.mfaAll.length ? "pass" : "fail",
     `security defaults isEnabled is false; ${ca.mfaAll.length} enabled Conditional Access polic(ies) require MFA for all users and apps; one of the two is required`);
+
+  if (!("error" in regs) && regs.items.some(isObj)) await mfaRegistered(api, out, regs.items.filter(isObj), ca);
 
   // Per account: a strong method registered, and in scope of an MFA requirement.
   await usersMfaCovered(api, out, regs, ca, typeof sdOn === "boolean" ? sdOn : undefined, o.mfaExempt ?? []);

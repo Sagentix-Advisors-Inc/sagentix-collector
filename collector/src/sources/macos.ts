@@ -10,6 +10,9 @@
 //   xprotect version --json               {"xprotect_bundle_version":"5367","xprotect_bundle_install_date":"2026-10-14T07:39:52Z"}
 //       Apple: XProtect signatures update "automatically—independent from system updates", checked daily
 //       (Apple Platform Security, "Protecting against malware in macOS", support.apple.com/guide/security/sec469d47bd8).
+//   mdatp health --field definitions_status        "up_to_date" (quoted) | "updating" | "unavailable"; read only when XProtect
+//       is older than --macos-xprotect-days, with definitions_updated_minutes_ago (926), definitions_version and
+//       real_time_protection_enabled (true); Microsoft Defender for Endpoint 101.26092.0012, read 2026-12-07.
 //   csrutil status                        "System Integrity Protection status: enabled." | "... disabled."
 //   socketfilterfw --getglobalstate       "Firewall is enabled. (State = 1)" | "Firewall is disabled. (State = 0)"
 //   sysadminctl -screenLock status        on stderr: "screenLock delay is 300 seconds" | "screenLock delay is immediate" | "screenLock is off"
@@ -210,9 +213,26 @@ export async function runMacos(exec: MacExec, o: { lockSeconds: number; xprotect
   const xv = json((await sh(CMD.xprotect, ["version", "--json"])).stdout);
   const installed = typeof xv?.xprotect_bundle_install_date === "string" ? xv.xprotect_bundle_install_date : undefined;
   const age = installed ? ageDays(installed, now) : undefined;
+  const xpLine = age === undefined ? "" : `XProtect ${String(xv!.xprotect_bundle_version ?? "?").slice(0, 20)} installed ${Math.floor(age)} day(s) ago (at most ${o.xprotectDays})`;
   if (age === undefined) out.add("malware_definitions_current", "skipped", "xprotect version did not report an install date");
-  else out.add("malware_definitions_current", age <= o.xprotectDays ? "pass" : "fail",
-    `XProtect ${String(xv!.xprotect_bundle_version ?? "?").slice(0, 20)} installed ${Math.floor(age)} day(s) ago (at most ${o.xprotectDays})`);
+  else if (age <= o.xprotectDays) out.add("malware_definitions_current", "pass", xpLine);
+  else {
+    // Apple ships XProtect when it has new signatures, not on a clock, so an old bundle may still be the newest one
+    // (UAT-031, 2026-12-07: 5377 was 16 days old with nothing newer offered). When Microsoft Defender for Endpoint runs
+    // on the Mac, its own definitions answer "are the malware definitions current?" for the Mac: `mdatp health --field`
+    // definitions_status (up_to_date | updating | unavailable), definitions_updated_minutes_ago, definitions_version and
+    // real_time_protection_enabled (learn.microsoft.com/defender-endpoint/mac-resources and /health-status, updated_at
+    // 2026-12-05, read 2026-12-07). Only up_to_date with real-time protection on counts; anything else keeps the fail.
+    const field = async (f: string) => { const r = await sh(CMD.mdatp, ["health", "--field", f]); return r.missing || r.code !== 0 ? undefined : r.stdout.trim().replace(/^"|"$/g, ""); };
+    const status = await field("definitions_status");
+    const [mins, version, rtp] = status === undefined ? [] : await Promise.all(["definitions_updated_minutes_ago", "definitions_version", "real_time_protection_enabled"].map(field));
+    const days = mins !== undefined && /^\d+$/.test(mins) ? Math.floor(Number(mins) / 1440) : undefined;
+    const defender = status === undefined ? "" : `; Microsoft Defender definitions ${status.slice(0, 20)}`
+      + (version ? ` (version ${version.slice(0, 30)}${days !== undefined ? `, updated ${days} day(s) ago` : ""})` : "")
+      + `, real-time protection ${rtp === "true" ? "on" : "off"}`;
+    const covered = status === "up_to_date" && rtp === "true";
+    out.add("malware_definitions_current", covered ? "pass" : "fail", `${xpLine}${defender}`);
+  }
 
   const sip = await sh(CMD.csrutil, ["status"]);
   if (/status: enabled/.test(sip.stdout)) out.add("system_integrity", "pass", "System Integrity Protection is enabled");

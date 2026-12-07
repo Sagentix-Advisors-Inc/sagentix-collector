@@ -30,7 +30,7 @@
   {
    "id": "macos.malware_definitions_current",
    "title": "XProtect's definitions were updated within --macos-xprotect-days days",
-   "scope": "xprotect version's install date.",
+   "scope": "xprotect version's install date. Apple ships XProtect when it has new signatures, so past the limit the Mac still passes when Microsoft Defender for Endpoint on it reports definitions up_to_date with real-time protection on (mdatp health, 2026-12-07, UAT-031).",
    "evidenceType": "Report"
   },
   {

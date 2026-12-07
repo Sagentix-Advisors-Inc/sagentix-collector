@@ -11,7 +11,7 @@ test("entra: the registration report is read across @odata.nextLink pages", asyn
   const calls: string[] = [];
   const rs = await runWith(C, fakeRest(GRAPH_BASE, strong(), calls));
   assert.ok(calls.some((u) => u.includes("$skiptoken=page2")));
-  assert.match(of(rs, "entra.mfa_registered")[0].detail, /^2 of 2 enabled users/);
+  assert.match(of(rs, "entra.mfa_registered")[0].detail, /^2 of 2 users in the registration report registered for MFA; 0 member/);
 });
 
 test("entra: failing details give object ids, never user principal names", async () => {
@@ -264,4 +264,27 @@ test("entra.users_mfa_covered: an empty registration report beside enabled membe
   const r = await covered({ "/reports/authenticationMethods/userRegistrationDetails": page([]) });
   assert.equal(r.result, "skipped", r.detail);
   assert.match(r.detail, /lists no user yet while \d+ enabled member account\(s\) exist/);
+});
+
+test("entra: a guest with no MFA method passes mfa_registered only while Conditional Access makes MFA mandatory for it (UAT-028)", async () => {
+  const REG = "/reports/authenticationMethods/userRegistrationDetails";
+  const reg = page([
+    { id: "u1", userType: "member", isMfaRegistered: true, isAdmin: true, methodsRegistered: ["passKeyDeviceBound"] },
+    { id: "g1", userType: "guest", isMfaRegistered: false, isAdmin: false, methodsRegistered: [] },
+  ]);
+  const run = async (policies: unknown[]) => of(await runWith(C, fakeRest(GRAPH_BASE, { ...strong(), [REG]: reg, "/identity/conditionalAccess/policies": page(policies) })), "entra.mfa_registered")[0];
+  const covered = await run([caMfa, caLegacy]);
+  assert.equal(covered.result, "pass", covered.detail);
+  assert.match(covered.detail, /1 guest\(s\) not, 1 of them required to use MFA at sign-in by "Require MFA"/);
+  // A policy that takes guests out, one that is report-only, or none at all: the guest counts as without MFA.
+  const noGuests = { ...caMfa, conditions: { ...caMfa.conditions, users: { includeUsers: ["All"], excludeGuestsOrExternalUsers: { guestOrExternalUserTypes: "b2bCollaborationGuest" } } } };
+  for (const ps of [[noGuests], [{ ...caMfa, state: "enabledForReportingButNotEnforced" }], [caMfa].map((p) => ({ ...p, conditions: { ...p.conditions, users: { includeUsers: ["All"], excludeUsers: ["g1"] } } })), []]) {
+    const r = await run(ps);
+    assert.equal(r.result, "fail", JSON.stringify(ps));
+    assert.match(r.detail, /g1/);
+  }
+  // A member with no method still fails, whatever the policy says.
+  const m = of(await runWith(C, fakeRest(GRAPH_BASE, { ...strong(), [REG]: page([{ id: "u2", userType: "member", isMfaRegistered: false }]), "/identity/conditionalAccess/policies": page([caMfa]) })), "entra.mfa_registered")[0];
+  assert.equal(m.result, "fail");
+  assert.match(m.detail, /1 member\(s\) not \(u2\)|1 member\(s\) not.*u2/);
 });

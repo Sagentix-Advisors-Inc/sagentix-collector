@@ -157,3 +157,24 @@ test("removable media: Microsoft Defender device control that denies all removab
   assert.equal(byCheck(await runMacos(fake(dc(true)).exec, O, NOW)).removable_media_restricted.result, "skipped");
   assert.equal(byCheck(await runMacos(fake(dc(false, false)).exec, O, NOW)).removable_media_restricted.result, "skipped");
 });
+
+test("an old XProtect passes only when Microsoft Defender's definitions are up to date with real-time protection on (UAT-031)", async () => {
+  const OLD = { "/usr/bin/xprotect version --json": ok('{"xprotect_bundle_version":"5377","xprotect_bundle_install_date":"2026-09-20T07:21:47Z"}') };
+  const md = (status: string, rtp: string) => ({
+    "/usr/local/bin/mdatp health --field definitions_status": ok(`"${status}"\n`),
+    "/usr/local/bin/mdatp health --field definitions_updated_minutes_ago": ok("926\n"),
+    "/usr/local/bin/mdatp health --field definitions_version": ok('"1.463.646.0"\n'),
+    "/usr/local/bin/mdatp health --field real_time_protection_enabled": ok(`${rtp}\n`),
+  });
+  const covered = byCheck(await runMacos(fake({ ...OLD, ...md("up_to_date", "true") }).exec, O, NOW)).malware_definitions_current;
+  assert.equal(covered.result, "pass");
+  assert.match(covered.detail, /XProtect 5377 installed \d+ day\(s\) ago \(at most 14\); Microsoft Defender definitions up_to_date \(version 1\.463\.646\.0, updated 0 day\(s\) ago\), real-time protection on/);
+  for (const [s, r] of [["updating", "true"], ["unavailable", "true"], ["up_to_date", "false"]] as const) {
+    const res = byCheck(await runMacos(fake({ ...OLD, ...md(s, r) }).exec, O, NOW)).malware_definitions_current;
+    assert.equal(res.result, "fail", `${s} / ${r}`);
+  }
+  // No Defender on the Mac: the age alone decides, as before.
+  const none = byCheck(await runMacos(fake(OLD).exec, O, NOW)).malware_definitions_current;
+  assert.equal(none.result, "fail");
+  assert.doesNotMatch(none.detail, /Defender/);
+});

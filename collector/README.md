@@ -565,12 +565,12 @@ node src/cli.ts run --source vulnscan --vulnscan-report scans/monthly.nessus --v
 
 ### Log correlation records (`logcorrelation`)
 
-Reads the daily record of a correlation job that has already put several audit logs into one timeline and marked each flag explained or unexplained (format `sagentix-log-correlation/1`, 2026-11-30). Sagentix writes it with its own job (Cloudflare audit log, Workers versions, AWS CloudTrail, GitHub, the application's audit events); a security information and event management (SIEM) system may write the same format from its own correlation. The collector holds no credential for any of those logs. The format: `schema`, `generatedAt`, `sources[]` (each `id`, `status` `ok`, `unavailable` or `error`, and `explained: true` for a gap a person accepted) and `flags[]` (each with `status` `explained` or `unexplained`); the rest of the record (the timeline, actors, addresses) stays local, and results carry counts, source ids and flag categories only.
+Reads the daily record of a correlation job that has already put several audit logs into one timeline and marked each flag explained or unexplained (format `sagentix-log-correlation/1`, 2026-11-30). Sagentix's own SIEM writes it every day (Cloudflare audit log, Workers versions, AWS CloudTrail, GitHub, Google Workspace, Microsoft Entra, Stripe, the application's audit events; until 2026-12-07 a daily Mac job did); a security information and event management (SIEM) system may write the same format from its own correlation. The collector holds no credential for any of those logs. The format: `schema`, `generatedAt`, `sources[]` (each `id`, `status` `ok`, `unavailable` or `error`, and `explained: true` for a gap a person accepted) and `flags[]` (each with `status` `explained` or `unexplained`); the rest of the record (the timeline, actors, addresses) stays local, and results carry counts, source ids and flag categories only.
 
 **Options:** `--logcorrelation-report <file or folder>` (repeatable; for a folder, the newest file named `YYYY-MM-DD.json` directly inside it), `--logcorrelation-max-age-hours` (default 26).
 
 ```sh
-node src/cli.ts run --source logcorrelation --logcorrelation-report ~/Sagentix-records/log-correlation \
+node src/cli.ts run --source logcorrelation --logcorrelation-report ~/Sagentix-records/log-correlation/siem \
   --endpoint https://<sos-app host> --key-id <key id> --key sagentix-collector.pem --dry-run
 ```
 
