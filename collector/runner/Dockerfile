@@ -13,7 +13,7 @@
 # for the reader; Docker resolves the digest alone. Debian's security fixes arrive by moving a digest, never by an
 # `apt-get upgrade` inside the build: `update_engines.py bases` reads each tag's current digest from Docker Hub and
 # rewrites these lines (engine-updates.yml on every engine update, engine-module-fixes.yml weekly).
-ARG NODE_IMAGE=node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+ARG NODE_IMAGE=node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 ARG PYTHON_IMAGE=python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 ARG FETCH_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG PROWLER_VERSION=5.52.0
@@ -215,9 +215,13 @@ FROM ${PYTHON_IMAGE}
 # python:3.13-slim-bookworm was rebuilt, so the image gate failed with every digest current. These named packages only
 # are raised to bookworm-security's versions. Remove this RUN once `update_engines.py bases` moves PYTHON_IMAGE to a
 # digest that already carries them (Trivy then finds nothing for these packages without it).
+# Same exception, collector 0.6.2 (2026-12-10): util-linux (CVE-2026-53613, CVE-2026-13595, CVE-2026-27456) and glibc
+# (CVE-2026-136270, CVE-2026-115819, CVE-2026-121758) were fixed in bookworm-security while the python base was not
+# rebuilt; the image gate failed with every digest current (update_engines.py bases moved only the node base).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
        libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
+       bsdutils libblkid1 libc-bin libc6 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=python /opt/prowler/ /opt/prowler/
 COPY --from=python /opt/scubagoggles/ /opt/scubagoggles/
