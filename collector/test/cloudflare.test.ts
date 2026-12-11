@@ -420,6 +420,16 @@ test("workers_no_plaintext_secrets reads binding names only: a plain-text value 
   assert.ok(!JSON.stringify(rs).includes("sk_live_MUST_NOT_LEAK"));
 });
 
+test("workers_no_plaintext_secrets: a name that describes a credential (a list of names, an id) is not one", async () => {
+  const rs = await runCf(fakeCloudflare({ [`${A}/workers/scripts/api/settings`]: okBody({ bindings: [
+    { name: "SERVICE_TOKEN_NAMES", type: "json", text: "[]" }, { name: "AWS_ACCESS_KEY_ID", type: "plain_text", text: "x" },
+    { name: "API_TOKEN", type: "secret_text" }] }) }));
+  const r = of(rs, "workers_no_plaintext_secrets")[0];
+  assert.equal(r.result, "pass", r.detail);
+  const bad = await runCf(fakeCloudflare({ [`${A}/workers/scripts/api/settings`]: okBody({ bindings: [{ name: "SERVICE_TOKEN", type: "plain_text", text: "x" }] }) }));
+  assert.equal(of(bad, "workers_no_plaintext_secrets")[0].result, "fail");
+});
+
 test("AI Gateway and Workers checks are skipped, never failed, on an account without them; the first DLP shape counts as response scanning", async () => {
   const none = await runCf(fakeCloudflare({ [`${A}/ai-gateway/gateways`]: okBody([]), [`${A}/workers/scripts`]: okBody([]) }));
   for (const c of ["ai_gateway_authenticated", "ai_gateway_logging", "ai_gateway_output_filtered", "workers_no_plaintext_secrets"]) assert.equal(of(none, c)[0].result, "skipped", c);

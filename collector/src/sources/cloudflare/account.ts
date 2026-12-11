@@ -36,6 +36,11 @@ export const ACCOUNT_CHECKS = [
 
 /** Names that say a value is a credential: the Vercel source's SECRET_NAME, repeated so both judge a name alike. */
 export const SECRET_NAME = /(SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|SIGNING_?KEY|DATABASE_URL|_DSN$|WEBHOOK)/i;
+// A name that ends by saying what kind of value it holds (a list of names, an id, a count, a time limit) describes a
+// credential, it is not one: a variable such as SERVICE_TOKEN_NAMES lists names, not tokens (2026-12-08). An id is public
+// by design (AWS_ACCESS_KEY_ID beside its secret). A name ending _URL still counts only as DATABASE_URL, which carries a
+// password.
+export const NOT_A_SECRET_NAME = /_(NAMES?|IDS?|LABELS?|PREFIX(ES)?|COUNT|LIMIT|TTL|MAX|MIN|ENABLED|SCOPES?|HEADER)$/i;
 export type AccountCheck = (typeof ACCOUNT_CHECKS)[number];
 
 export const DEFAULT_MAX_SUPER_ADMINS = 3;
@@ -482,7 +487,7 @@ async function workers(api: CloudflareApi, ap: string, out: Out): Promise<void> 
     if (!ok(s) || !isObj(res)) { out.skip(c, s, "the Worker's settings", resource); continue; }
     const binds = arr(res.bindings).filter(isObj).map((b) => ({ name: String(b.name ?? "?"), type: String(b.type ?? "?") }));
     const plain = binds.filter((b) => b.type === "plain_text" || b.type === "json");
-    const bad = plain.filter((b) => SECRET_NAME.test(b.name)).map((b) => b.name);
+    const bad = plain.filter((b) => SECRET_NAME.test(b.name) && !NOT_A_SECRET_NAME.test(b.name)).map((b) => b.name);
     const enc_ = binds.filter((b) => b.type === "secret_text" || b.type === "secrets_store_secret").length;
     out.add(c, bad.length ? "fail" : "pass",
       `${binds.length} binding(s): ${plain.length} plain-text or JSON variable(s), ${bad.length} named like a credential${bad.length ? ` (${bad.slice(0, 5).join(", ")})` : ""}, ${enc_} secret(s); a credential kept as a secret required (names only were read)`, resource);

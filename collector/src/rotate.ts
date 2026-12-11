@@ -73,9 +73,9 @@ export async function rotateKey(argv: string[], deps: Deps): Promise<number> {
   }
   // The answer names nothing to act on beyond "accepted", but a forged one would leave this collector on a key sos-app
   // never saw: refuse to switch when the channel signature does not verify (the old key keeps working; check the key's
-  // overlap in sos-app, Evidence > Collector keys, and retire it there if this rotation was not yours).
+  // overlap in Sagentix Comply (Connect your environment, Connectors tab, Collector keys), and retire it there if this rotation was not yours).
   if (res.answer === "invalid") {
-    deps.err("sos-app's answer to the rotation does not verify against a pinned channel key; the key file is unchanged. Check the key in sos-app (Evidence > Collector keys).");
+    deps.err("sos-app's answer to the rotation does not verify against a pinned channel key; the key file is unchanged. Check the key in Sagentix Comply (Connect your environment, Connectors tab, Collector keys).");
     return 1;
   }
   if (res.answer === "unsigned") deps.err("warning: sos-app did not sign its answer (its channel key is not set up yet).");
@@ -96,7 +96,7 @@ export async function rotateKey(argv: string[], deps: Deps): Promise<number> {
   // Least privilege (W4-04): for the overlap, the previous key still signs as this collector. Say so every time, since a
   // rotation after a suspected leak must not leave the leaked key working for a week.
   deps.err(`warning: until ${until || "the 7-day overlap ends"}, sos-app still accepts the previous key (its previous_public_key), so anyone holding ${prev} `
-    + "can sign as this collector. If you rotated because the old key may be exposed, retire it now in sos-app (Evidence > Collector keys) and delete that file.");
+    + "can sign as this collector. If you rotated because the old key may be exposed, retire it now in Sagentix Comply (Connect your environment, Connectors tab, Collector keys) and delete that file.");
   deps.out(next.publicKey);
   return 0;
 }

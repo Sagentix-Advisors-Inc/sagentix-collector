@@ -169,7 +169,7 @@ function keygen(argv: string[], deps: Deps): number {
   try {
     const { publicKey } = writeNewKey(path);
     deps.err(`Private key written to ${path} (mode 0600, readable by you only). Keep it where the collector runs (beside the script, or in your CI's secret store); never send it to anyone.`);
-    deps.err("Register this public key in sos-app (Connect your environment, step 4; or Evidence > Collector keys):");
+    deps.err("Register this public key in Sagentix Comply (Connect your environment, Connectors tab, Collector keys):");
     deps.out(publicKey);
     return EXIT.ok;
   } catch (e) {
