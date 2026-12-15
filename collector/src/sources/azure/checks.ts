@@ -19,6 +19,8 @@
 //   GET /resources?$filter=resourceType eq '<type>'                Reader (which Defender plans the subscription needs)
 //   GET {sql server}/firewallRules                                 Reader
 //   GET /providers/Microsoft.Compute/virtualMachines, {vm}/instanceView   Reader
+//   GET /providers/Microsoft.DesktopVirtualization/hostPools, {pool}/providers/Microsoft.Insights/diagnosticSettings   Reader
+//     (Desktop Virtualization Reader lacks Microsoft.Insights/diagnosticSettings/read: learn.microsoft.com/azure/virtual-desktop/rbac)
 
 import { ADMIN_PORTS, Results, ageDays, arr, isObj, j, rangeHits, str, httpWhy, type Obj } from "../shared-cloud.ts";
 import { API, ARM, armGet, armMessage, listAll, listPartial, okStatus, rgName, type ArmReply, type AzureTransport } from "./api.ts";
@@ -28,6 +30,7 @@ export const AZURE_CHECKS = [
   "storage_secure_transfer", "storage_no_public_blob", "storage_min_tls", "sql_tde",
   "nsg_no_open_admin_ports", "policy_assignments", "disk_encryption", "backup_protected_items",
   "sql_firewall_not_open", "vm_patches_current", "backup_jobs_succeeded", "restore_tested", "log_analytics_retention",
+  "avd_redirection_restricted", "avd_diagnostics_on",
 ] as const;
 /** Oldest a VM's patch assessment may be (Azure Update Manager's periodic assessment runs every 24 hours). */
 export const MAX_ASSESSMENT_DAYS = 7;
@@ -41,7 +44,9 @@ const TLS_OK = new Set(["TLS1_2", "TLS1_3"]);
 const DISK_ENCRYPTION_TYPES = new Set(["EncryptionAtRestWithPlatformKey", "EncryptionAtRestWithCustomerKey", "EncryptionAtRestWithPlatformAndCustomerKeys"]);
 
 export const DEFAULT_BACKUP_WINDOW_DAYS = 7, DEFAULT_RESTORE_TEST_DAYS = 365, DEFAULT_LOG_RETENTION_DAYS = 365;
-export interface AzureOptions { minSecureScore: number; now: Date; backupWindowDays: number; restoreTestDays: number; logRetentionDays: number }
+export interface AzureOptions { minSecureScore: number; now: Date; backupWindowDays: number; restoreTestDays: number; logRetentionDays: number;
+  /** Azure Virtual Desktop host pools whose clipboard or drive redirection is on by intent (--azure-avd-redirection-allowed). */
+  avdRedirectionAllowed?: string[] }
 
 // Which resource types each Defender for Cloud plan protects, so a plan is demanded only where the subscription has
 // something for it to protect (Stéphane, 2026-10-26). Plan names are the pricings API's (Pricings - List,
@@ -254,6 +259,7 @@ export async function subscriptionChecks(t: AzureTransport, sub: string, o: Azur
   if ("error" in rv) for (const c of ["backup_jobs_succeeded", "restore_tested"] as const) out.skip(c, subRes, `Recovery Services vaults not readable: ${why(rv.error)}`);
   else await backupJobs(t, rv.items, subRes, o, out);
   await logRetention(t, S, subRes, o, out);
+  await avdHostPools(t, S, subRes, o, out);
 
   return out.results;
 }
@@ -412,5 +418,62 @@ async function vmPatches(t: AzureTransport, S: string, subRes: string, out: Resu
     const fresh = age !== undefined && age <= MAX_ASSESSMENT_DAYS && (st === "Succeeded" || st === "CompletedWithWarnings");
     out.add("vm_patches_current", res, fresh && crit === 0 ? "pass" : "fail",
       `${seen}; an assessment that succeeded within ${MAX_ASSESSMENT_DAYS} days with 0 critical or security patches pending required`);
+  }
+}
+
+/** An RDP property string ("redirectclipboard:i:0;drivestoredirect:s:;…") as name → value, names in lower case. */
+export function rdpProperties(s: unknown): Map<string, string> {
+  const m = new Map<string, string>();
+  let last: string | undefined;
+  for (const part of String(s ?? "").split(";")) {
+    const x = part.trim().match(/^([A-Za-z0-9 ]+):([is]):(.*)$/);
+    if (x) { last = x[1].trim().toLowerCase(); m.set(last, x[3].trim()); }
+    // A list value ("C:\;E:\;", "-{guid};*") holds semicolons too: a piece that is not name:type:value belongs to the last one.
+    else if (last && part.trim()) m.set(last, `${m.get(last)};${part.trim()}`);
+  }
+  return m;
+}
+/** A USB list redirects something when one of its entries is not an exclusion ("-…"). */
+const usbOpen = (v: string) => v.split(";").map((x) => x.trim()).some((x) => x && !x.startsWith("-"));
+
+/** Log categories a host pool must send (Supported logs for Microsoft.DesktopVirtualization/hostpools, read 2026-12-14). */
+export const AVD_LOG_CATEGORIES = ["Connection", "Error", "Management"] as const;
+
+// Azure Virtual Desktop (2026-12-14, soc2-iso-full P08). Redirection: learn.microsoft.com/azure/virtual-desktop/rdp-properties
+// (updated 2026-11-17) gives redirectclipboard:i:0 as "not available in the session" and drivestoredirect:s: (empty) as no
+// drive; Microsoft's own pages give opposite defaults for an absent property (rdp-properties says off, customize-rdp-properties
+// lists clipboard and every drive on), so the pool passes only when it says "off" itself. A session host's patches are its
+// virtual machine's, judged by vm_patches_current.
+async function avdHostPools(t: AzureTransport, S: string, subRes: string, o: AzureOptions, out: Results<AzureCheck>): Promise<void> {
+  const hp = await listAll(t, `${S}/providers/Microsoft.DesktopVirtualization/hostPools?api-version=${API.desktopVirtualization}`);
+  const checks: AzureCheck[] = ["avd_redirection_restricted", "avd_diagnostics_on"];
+  if ("error" in hp) { out.skipAll(checks, subRes, `Azure Virtual Desktop host pools not readable: ${why(hp.error)}`); return; }
+  if (!hp.items.length) { out.skipAll(checks, subRes, "the subscription has no Azure Virtual Desktop host pool; nothing to judge"); return; }
+  const allowed = new Set((o.avdRedirectionAllowed ?? []).map((x) => x.toLowerCase()));
+  for (const p of hp.items) {
+    const res = `avd host pool ${rgName(p.id, p.name)}`;
+    const props = rdpProperties(isObj(p.properties) ? p.properties.customRdpProperty : undefined);
+    const clip = props.get("redirectclipboard"), drives = props.get("drivestoredirect"), usb = props.get("usbdevicestoredirect");
+    const open: string[] = [];
+    if (clip !== "0") open.push(clip === undefined ? "clipboard not set" : `redirectclipboard:i:${clip}`);
+    if (drives !== "") open.push(drives === undefined ? "drives not set" : `drivestoredirect:s:${drives}`);
+    // An absent USB property is not failed: USB redirection also needs Plug and Play redirection allowed on the session host,
+    // which Windows does not allow by default (redirection-configure-usb, read 2026-12-14).
+    if (usb !== undefined && usbOpen(usb)) open.push(`usbdevicestoredirect:s:${usb}`);
+    if (open.length && allowed.has(String(p.name ?? "").toLowerCase())) out.add("avd_redirection_restricted", res, "pass", `${open.join(", ")}; redirection is allowed on purpose for this pool (--azure-avd-redirection-allowed)`);
+    else out.add("avd_redirection_restricted", res, open.length ? "fail" : "pass", `${open.length ? open.join(", ") : "redirectclipboard:i:0 and drivestoredirect:s: (none)"}; the host pool must turn clipboard and drive redirection off itself (Microsoft documents opposite defaults when a property is absent), and redirect no USB device`);
+
+    if (typeof p.id !== "string") { out.skip("avd_diagnostics_on", res, "the host pool has no id"); continue; }
+    const ds = await armGet(t, `${ARM}${p.id}/providers/Microsoft.Insights/diagnosticSettings?api-version=${API.diagnosticSettings}`);
+    if (!okStatus(ds.status) || !isObj(ds.json) || !Array.isArray(ds.json.value)) { out.skip("avd_diagnostics_on", res, `diagnostic settings not readable: ${why(ds)}`); continue; }
+    const settings = (ds.json.value as unknown[]).filter(isObj);
+    const good = settings.filter((s) => {
+      const q = isObj(s.properties) ? s.properties : {};
+      const dest = ["workspaceId", "storageAccountId", "eventHubAuthorizationRuleId", "marketplacePartnerId"].some((k) => str(q[k]));
+      const logs = arr(q.logs).filter(isObj).filter((l) => l.enabled === true);
+      const all = logs.some((l) => l.categoryGroup === "allLogs");
+      return dest && (all || AVD_LOG_CATEGORIES.every((c) => logs.some((l) => l.category === c)));
+    });
+    out.add("avd_diagnostics_on", res, good.length ? "pass" : "fail", `${settings.length} diagnostic setting(s), ${good.length} sending ${AVD_LOG_CATEGORIES.join(", ")} (or allLogs) to a destination; at least one required`);
   }
 }

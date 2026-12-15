@@ -109,6 +109,14 @@ test("gitlab.group_requires_2fa: a long grace period fails; a hidden setting ski
   assert.match(of(rs, "gitlab.group_requires_2fa")[0].detail, /not shown;/);
 });
 
+test("gitlab.group_requires_2fa: a subgroup under a parent that enforces 2FA passes (require_two_factor_authentication_from_ancestor, P09 review)", async () => {
+  let rs = await runWith(C, fakeRest(GITLAB_API, { ...strong(), [GROUP]: ok({ ...GROUP_BODY, require_two_factor_authentication: false, require_two_factor_authentication_from_ancestor: true }) }));
+  assert.equal(of(rs, "gitlab.group_requires_2fa")[0].result, "pass");
+  assert.match(of(rs, "gitlab.group_requires_2fa")[0].detail, /parent group enforces/);
+  rs = await runWith(C, fakeRest(GITLAB_API, { ...strong(), [GROUP]: ok({ ...GROUP_BODY, require_two_factor_authentication: false, require_two_factor_authentication_from_ancestor: false }) }));
+  assert.equal(of(rs, "gitlab.group_requires_2fa")[0].result, "fail");
+});
+
 test("gitlab: named projects are read by full path; a missing one is skipped; an empty repository is skipped", async () => {
   const calls: string[] = [];
   const routes = { ...strong(),

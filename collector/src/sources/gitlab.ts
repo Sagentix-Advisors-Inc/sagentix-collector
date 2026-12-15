@@ -83,7 +83,14 @@ async function groupChecks(api: RestApi, o: GitlabOptions, out: Emitter<C>): Pro
   const g = await api.get(`/groups/${enc(o.group)}?with_projects=false`);
   const b = ok(g) && isObj(g.body) ? g.body : undefined;
   const req = b?.require_two_factor_authentication;
+  // A subgroup's require_two_factor_authentication is "the group's own setting"; an ancestor's enforcement shows as
+  // require_two_factor_authentication_from_ancestor (GitLab 19.6), and "2FA enforcement applies to both direct and
+  // inherited members" (docs.gitlab.com/api/groups/ and docs.gitlab.com/security/two_factor_authentication/, read
+  // 2026-12-15). Before P09's review a subgroup under an enforcing parent failed.
+  const fromAncestor = b?.require_two_factor_authentication_from_ancestor === true;
   if (!b) out.skip("group_requires_2fa", g, "group");
+  else if (req !== true && fromAncestor) out.add("group_requires_2fa", "pass",
+    `require_two_factor_authentication_from_ancestor is true: a parent group enforces two-factor authentication for this group's members; the grace period is the parent's and is not read here`);
   else if (typeof req !== "boolean") out.add("group_requires_2fa", "skipped", "require_two_factor_authentication is not shown for this group to this token");
   else {
     const grace = Number(b.two_factor_grace_period);

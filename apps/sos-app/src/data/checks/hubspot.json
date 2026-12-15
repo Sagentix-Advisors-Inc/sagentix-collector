@@ -1,0 +1,27 @@
+{
+ "source": "hubspot",
+ "title": "HubSpot (public API, a service key with settings.users.read and account-info.security.read)",
+ "readScopes": [
+  "A service key with the scopes settings.users.read and account-info.security.read, both read only (https://developers.hubspot.com/docs/apps/developer-platform/build-apps/authentication/account-service-keys)"
+ ],
+ "checks": [
+  {
+   "id": "hubspot.super_admins_limited",
+   "title": "At most --hubspot-max-super-admins HubSpot users are Super Admins",
+   "scope": "superAdmin on each user of the account.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "hubspot.users_not_dormant",
+   "title": "Every HubSpot user signed in successfully in the last --hubspot-dormant-days days",
+   "scope": "Users against the successful sign-ins HubSpot keeps (90 days at most). A deactivated user still listed counts as dormant.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "hubspot.audit_log_available",
+   "title": "The HubSpot audit log is readable and holds entries",
+   "scope": "One page of the account's audit log, which comes with Enterprise: a 403 is skipped, never failed.",
+   "evidenceType": "Audit Record"
+  }
+ ]
+}

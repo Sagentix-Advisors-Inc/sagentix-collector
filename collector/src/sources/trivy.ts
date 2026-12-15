@@ -131,7 +131,11 @@ export const trivy: Source = {
         : "the report carries no vulnerability database time (only client/server reports do); give --trivy-version-report with `trivy version --format json` saved by the same job");
       else {
         const days = (at - Date.parse(upd)) / 86_400_000;
-        out.add("db_current", resource, days <= dbDays ? "pass" : "fail",
+        // A database newer than the scan by more than a day of clock skew means --trivy-version-report was saved by a
+        // later job, so it says nothing about the database this scan used (found in P09's review, 2026-12-15): skipped,
+        // never a pass.
+        if (days < -1) out.skip("db_current", resource, `--trivy-version-report says the database was updated ${upd}, after the scan; save \`trivy version --format json\` in the same job as the scan`);
+        else out.add("db_current", resource, days <= dbDays ? "pass" : "fail",
           `vulnerability database updated ${upd}, ${Math.max(0, Math.floor(days))} day(s) before the scan (${own ? "from the report" : "from --trivy-version-report"}); at most ${dbDays} required`);
       }
     }

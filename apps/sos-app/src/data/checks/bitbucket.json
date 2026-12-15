@@ -1,0 +1,39 @@
+{
+ "source": "bitbucket",
+ "title": "Bitbucket Cloud (REST 2.0, user API token with three read scopes)",
+ "readScopes": [
+  "read:repository:bitbucket, read:pullrequest:bitbucket and read:workspace:bitbucket on a user API token"
+ ],
+ "checks": [
+  {
+   "id": "bitbucket.workspace_owners_limited",
+   "title": "At most --bitbucket-max-owners people own the Bitbucket workspace",
+   "scope": "The people with the owner permission on the workspace. Repository admins are not counted.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "bitbucket.repo_private",
+   "title": "Every Bitbucket repository is private, unless named as public on purpose",
+   "scope": "Each repository of the workspace the account can see; --bitbucket-public-repo names the ones that are public on purpose.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "bitbucket.merged_prs_approved",
+   "title": "Every pull request merged into the main branch was approved by someone other than its author",
+   "scope": "Pull requests merged into each repository's main branch in the last --bitbucket-lookback-days. An approval given after the merge does not count. A change pushed straight to the branch is not seen, and the branch restrictions are not read: Bitbucket asks for an admin scope to read them. The result carries the list of the last --bitbucket-population-days for an auditor's sample.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "bitbucket.default_reviewers_set",
+   "title": "Every Bitbucket repository has at least one default reviewer",
+   "scope": "The default reviewers of each repository with a main branch, its project's included. Whether their approval is required is not judged here.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "bitbucket.signed_commits_enforced",
+   "title": "Bitbucket enforces signed commits on every repository",
+   "scope": "Judged only with --bitbucket-require-signed-commits, because Bitbucket enforces signed commits on the Premium plan only. enforced_signed_commits is true when the repository, its project or the workspace enforces them.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

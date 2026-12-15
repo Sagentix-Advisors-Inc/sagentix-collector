@@ -13,6 +13,17 @@ import type { OptionValue } from "../src/types.ts";
 import { fakeCloudflare, missingOpa, NOW } from "./helpers.ts";
 import { fakeRest, type Contract, type Routes } from "./rest_fakes.ts";
 import type { RestApi } from "../src/sources/readonly_http.ts";
+import { C as atlassian } from "./fixtures/rest/atlassian.ts";
+import { C as bitbucket } from "./fixtures/rest/bitbucket.ts";
+import { C as zendesk } from "./fixtures/rest/zendesk.ts";
+import { C as hubspot } from "./fixtures/rest/hubspot.ts";
+import { C as duo } from "./fixtures/rest/duo.ts";
+import { C as sentry } from "./fixtures/rest/sentry.ts";
+import { C as splunk } from "./fixtures/rest/splunk.ts";
+import { C as slack } from "./fixtures/rest/slack.ts";
+import { C as confluence } from "./fixtures/rest/confluence.ts";
+import { C as jenkins } from "./fixtures/rest/jenkins.ts";
+import { C as statuspage } from "./fixtures/rest/statuspage.ts";
 import { C as configmgr } from "./fixtures/rest/configmgr.ts";
 import { C as defender } from "./fixtures/rest/defender_endpoint.ts";
 import { C as endpointCentral } from "./fixtures/rest/endpoint_central.ts";
@@ -52,6 +63,8 @@ const daysAgo = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOStr
 export const CONTRACTS: readonly Contract[] = [
   entra, okta, jumpcloud, googleWorkspace, github, gitlab, vercel, pagerduty, stripe, resend,
   fleet, intune, jamf, kandji, defender, workspaceOne, configmgr, googleEndpoints, ivanti, ninjaone, endpointCentral,
+  bitbucket, jenkins, confluence, atlassian, statuspage,
+  zendesk, hubspot, duo, sentry, splunk, slack,
 ];
 
 /** fakeRest, and when it has no answer for a URL, the answer of a route on the same path (the doctor asks for a page of
@@ -187,7 +200,9 @@ export function e2eSetup(o: { latencyMs?: number } = {}): E2eSetup {
       const u = m ? oktaUsers[m[1]] : undefined;
       return { status: 200, headers: {}, body: u ? [u] : [] };
     } };
-    clients[c.clientKey] = wrap(lenientRest(c.base, routes), c.clientKey);
+    const api = lenientRest(c.base, routes);
+    clients[c.clientKey] = wrap(api, c.clientKey);
+    for (const [k, v] of Object.entries(c.extra?.(api) ?? {})) clients[k] = wrap(v, k);
     Object.assign(opts, c.opts ?? {});
     Object.assign(env, c.env ?? {});
     sources.push(c.source.name);

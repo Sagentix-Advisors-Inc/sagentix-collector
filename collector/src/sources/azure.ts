@@ -16,6 +16,7 @@ export const azure: Source = {
     "azure-min-secure-score": { type: "string", help: `lowest Defender for Cloud secure score accepted, in percent (default ${DEFAULT_MIN_SECURE_SCORE})` },
     "azure-backup-window-days": { type: "string", help: `days of Azure Backup jobs read; each item's latest must have completed (default ${DEFAULT_BACKUP_WINDOW_DAYS})` },
     "azure-restore-test-days": { type: "string", help: `days within which a completed restore job must exist (default ${DEFAULT_RESTORE_TEST_DAYS})` },
+    "azure-avd-redirection-allowed": { type: "string", multiple: true, help: "Azure Virtual Desktop host pool whose clipboard or drive redirection is on by intent (repeatable)" },
     "azure-log-retention-days": { type: "string", help: `least Log Analytics workspace retention accepted, in days (default ${DEFAULT_LOG_RETENTION_DAYS})` },
   },
   emits: AZURE_CHECKS.map((c) => `azure.${c}`),
@@ -51,7 +52,8 @@ export const azure: Source = {
     const min = Number(ctx.opts["azure-min-secure-score"] ?? DEFAULT_MIN_SECURE_SCORE);
     const days = (k: string, d: number) => { const n = Number(typeof ctx.opts[k] === "string" ? ctx.opts[k] : NaN); return Number.isFinite(n) && n > 0 ? n : d; };
     const o = { minSecureScore: Number.isFinite(min) ? min : DEFAULT_MIN_SECURE_SCORE, now: ctx.now, backupWindowDays: days("azure-backup-window-days", DEFAULT_BACKUP_WINDOW_DAYS),
-                restoreTestDays: days("azure-restore-test-days", DEFAULT_RESTORE_TEST_DAYS), logRetentionDays: days("azure-log-retention-days", DEFAULT_LOG_RETENTION_DAYS) };
+                restoreTestDays: days("azure-restore-test-days", DEFAULT_RESTORE_TEST_DAYS), logRetentionDays: days("azure-log-retention-days", DEFAULT_LOG_RETENTION_DAYS),
+                avdRedirectionAllowed: list(ctx.opts["azure-avd-redirection-allowed"]) };
     for (const s of [...new Set(subs)]) out.push(...(await subscriptionChecks(t, s, o)));
     return scrub(out, secrets);
   },

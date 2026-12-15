@@ -1,0 +1,39 @@
+{
+ "source": "confluence",
+ "title": "Confluence Cloud (REST v2 and v1, API token with read scopes)",
+ "readScopes": [
+  "read:space:confluence, read:space.permission:confluence, read:configuration:confluence, read:page:confluence, read:group:confluence and read:user:confluence, on the token of an account that can view the spaces to check"
+ ],
+ "checks": [
+  {
+   "id": "confluence.space_no_anonymous_access",
+   "title": "No Confluence space grants access to people who are not signed in",
+   "scope": "Each current space the account can view, but personal ones (--confluence-space narrows it). On a site that does not use space roles for every space, finding no grant is skipped, because Atlassian does not document how its older list shows one. The site's own anonymous-access switch and public links are not shown by any Confluence API.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "confluence.space_admin_not_everyone",
+   "title": "No Confluence space lets everyone administer it",
+   "scope": "Space roles and permissions held by Atlassian's everyone classes (all licensed users, anyone signed in), its default all-user groups and the groups named with --confluence-everyone-group. Edit rights for everyone are shown, never failed. A group or role the account cannot name makes the check skipped.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "confluence.confidential_space_limited",
+   "title": "Every Confluence space marked confidential is open to named people or groups only",
+   "scope": "The spaces named with --confluence-confidential-space or labelled with --confluence-confidential-label (default confidential). A grant to everyone, or to people who are not signed in, fails. Who is in a named group is not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "confluence.restricted_space_pages",
+   "title": "In each Confluence space named for it, every page is restricted to named people or groups",
+   "scope": "The spaces named with --confluence-restricted-space: each page the account can view has a view restriction, or sits under a page that has one. Who the restriction names is not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "confluence.admins_limited",
+   "title": "At most --confluence-max-admins people administer Confluence",
+   "scope": "The people in every group that gives Confluence or site administration, counted once each. Apps are left out.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

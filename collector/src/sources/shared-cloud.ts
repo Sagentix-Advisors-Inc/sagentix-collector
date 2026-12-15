@@ -1,7 +1,7 @@
 // Helpers shared by the AWS, Azure, GCP, Jira and LMS sources: option lists, retry with backoff on
 // throttling, a result builder, and a scrubber that keeps secret values out of every detail.
 
-import type { OptionValue, Outcome, Result } from "../types.ts";
+import type { OptionValue, Outcome, Population, Read, Result } from "../types.ts";
 import { TRANSIENT_RETRIES, TRANSIENT_STATUS, announceRetry, optList, redact } from "./readonly_http.ts";
 
 // One definition each, in readonly_http.ts (W4-05); re-exported so the cloud sources keep importing from here.
@@ -75,10 +75,10 @@ export class Results<C extends string> {
   readonly results: Result[] = [];
   readonly prefix: string;
   constructor(prefix: string) { this.prefix = prefix; }
-  add(check: C, resource: string, result: Outcome, detail: string): void {
-    this.results.push({ check: `${this.prefix}.${check}`, resource: resource.slice(0, 300), result, detail: detail.slice(0, 1000) });
+  add(check: C, resource: string, result: Outcome, detail: string, extra?: Read & { population?: Population }): void {
+    this.results.push({ ...extra, check: `${this.prefix}.${check}`, resource: resource.slice(0, 300), result, detail: detail.slice(0, 1000) });
   }
-  skip(check: C, resource: string, detail: string): void { this.add(check, resource, "skipped", detail); }
+  skip(check: C, resource: string, detail: string, extra?: Read & { population?: Population }): void { this.add(check, resource, "skipped", detail, extra); }
   skipAll(checks: readonly C[], resource: string, detail: string): void { for (const c of checks) this.skip(c, resource, detail); }
 }
 

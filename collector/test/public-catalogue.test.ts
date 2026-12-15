@@ -53,7 +53,7 @@ test("public catalogue: a mapping nested inside a kept field fails the run and l
 // directory without the security gate; this reads what it wrote. It needs the private tree (collector/public-repo, the
 // full catalogues), so the mirror's own copy of this test skips.
 const repo = join(here, "../..");
-const ALLOWED_TOP = new Set(["src", "test", "runner", "scripts", "security", ".gitignore", "package.json", "package-lock.json",
+const ALLOWED_TOP = new Set(["src", "deploy", "test", "runner", "scripts", "security", ".gitignore", "package.json", "package-lock.json",
   "collector.config.schema.json", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "README.md", "RELEASING.md", "tsconfig.json", "tsconfig.build.json"]);
 const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
 

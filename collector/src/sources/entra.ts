@@ -101,7 +101,7 @@ export const MAX_MEMBER_LOOKUPS = 100;
 export const ENTRA_CHECKS = [
   "mfa_registered", "admins_phishing_resistant", "ca_mfa_all_users", "ca_blocks_legacy_auth", "security_defaults",
   "global_admins_limited", "pim_no_permanent_admins", "guest_invites_restricted", "stale_accounts",
-  "audit_log_available", "risk_policies", "users_mfa_covered", "ca_compliant_device", "idle_session_timeout",
+  "audit_log_available", "risk_policies", "users_mfa_covered", "ca_compliant_device", "idle_session_timeout", "ca_avd_mfa",
 ] as const;
 type C = (typeof ENTRA_CHECKS)[number];
 
@@ -141,7 +141,16 @@ export interface EntraOptions {
   idleMinutes?: number;
   /** --entra-mfa-exempt: object ids or user principal names (any case) that users_mfa_covered does not judge. */
   mfaExempt?: string[];
+  /** --entra-avd: people use Azure Virtual Desktop, so ca_avd_mfa is judged. */
+  avd?: boolean;
 }
+
+// ca_avd_mfa (2026-12-14, soc2-iso-full P08). learn.microsoft.com/azure/virtual-desktop/set-up-mfa (updated 2026-07-29, read
+// 2026-12-14): a policy for the Azure Virtual Desktop users targets the app "Azure Virtual Desktop" (9cdead84-…, shown as
+// "Windows Virtual Desktop" in older tenants) and grants "Require multifactor authentication"; with single sign-on a second
+// policy targets "Windows Cloud Login" (270efc09-…). The Resource Manager provider app (50e95039-…) "must not have
+// multifactor authentication enforced", so it is never asked for.
+export const AVD_APP = "9cdead84-a844-4324-93f2-b2e6bb768d07", WINDOWS_CLOUD_LOGIN = "270efc09-cd0d-444b-a71f-39af4910ec45";
 
 interface Ca { readable: true; policies: Obj[]; mfaAll: Obj[] }
 const enabled = (p: Obj) => p.state === "enabled";
@@ -433,6 +442,8 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
   let ca: Ca | undefined;
   if ("error" in caR) {
     for (const c of ["ca_mfa_all_users", "ca_blocks_legacy_auth", "risk_policies", "ca_compliant_device"] as const) out.skip(c, caR.error, "Conditional Access policies");
+    if (o.avd) out.skip("ca_avd_mfa", caR.error, "Conditional Access policies");
+    else out.add("ca_avd_mfa", "skipped", "not judged: give --entra-avd if people use Azure Virtual Desktop");
   } else {
     const policies = caR.items.filter(isObj);
     const mfaAll = policies.filter((p) => enabled(p) && allUsers(p) && allApps(p) && unconditional(p)
@@ -465,6 +476,16 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
     else if (premium === false) out.add("ca_compliant_device", "skipped", `${deviceHead}, and the tenant has no Entra ID P1 (AAD_PREMIUM) to run one`);
     else if (premium === undefined) out.add("ca_compliant_device", "skipped", `${deviceHead}; licences not readable, so P1 cannot be confirmed (/subscribedSkus)`);
     else out.add("ca_compliant_device", "fail", `${deviceHead}; the tenant has Entra ID P1, and at least one is required`);
+    // Azure Virtual Desktop: an enabled policy that reaches the app (by its id or All) and makes MFA mandatory.
+    // The app must be reached and not excluded, the policy must apply to someone (all users, or a named group or user, as
+    // Microsoft's own example scopes it to the Virtual Desktop users), and no location, risk, platform or client-app
+    // condition may narrow when MFA is asked for.
+    const reaches = (p: Obj, app: string) => (allApps(p) || arr(appsOf(p).includeApplications).includes(app)) && !arr(appsOf(p).excludeApplications).includes(app);
+    const someone = (p: Obj) => { const u = usersOf(p), inc = arr(u.includeUsers); return !inc.includes("None") && (inc.length > 0 || arr(u.includeGroups).length > 0 || arr(u.includeRoles).length > 0); };
+    const avd = policies.filter((p) => enabled(p) && reaches(p, AVD_APP) && someone(p) && unconditional(p) && (mfaMandatory(p) || isObj(grant(p).authenticationStrength)));
+    const cloudLogin = avd.some((p) => reaches(p, WINDOWS_CLOUD_LOGIN));
+    if (!o.avd) out.add("ca_avd_mfa", "skipped", "not judged: give --entra-avd if people use Azure Virtual Desktop");
+    else out.add("ca_avd_mfa", avd.length ? "pass" : "fail", `${avd.length} enabled polic(ies) reach the Azure Virtual Desktop app (${AVD_APP}, or All, without excluding it) for a set of users, with no location, risk, platform or client-app condition, and require MFA or an authentication strength${avd.length ? ` (${avd.slice(0, 5).map((p) => `${name(p)} with ${exclusions(p)} exclusion(s)`).join(", ")})` : ""}; at least one required. Windows Cloud Login, which single sign-on to the session hosts uses, is ${cloudLogin ? "" : "not "}covered by one of them`);
     const risk = policies.filter((p) => enabled(p) && (arr(cond(p).signInRiskLevels).length > 0 || arr(cond(p).userRiskLevels).length > 0));
     if (risk.length) out.add("risk_policies", "pass", `${risk.length} enabled polic(ies) act on sign-in or user risk (${risk.slice(0, 5).map(name).join(", ")})`);
     else if (p2 === false) out.add("risk_policies", "skipped", "no risk-based policy, and the tenant has no Entra ID P2 (AAD_PREMIUM_P2) to run one");
@@ -599,6 +620,7 @@ export const entra: Source = {
     "entra-max-permanent-admins": { type: "string", help: `permanent (non-PIM) Global Administrator assignments allowed (default ${DEFAULTS.maxPermanentAdmins})` },
     "entra-idle-minutes": { type: "string", help: `minutes a web session may stay idle before Entra signs it out (default ${DEFAULTS.idleMinutes}, a Sagentix default)` },
     "entra-stale-days": { type: "string", help: `days without sign-in before an enabled account is stale (default ${DEFAULTS.staleDays})` },
+    "entra-avd": { type: "boolean", help: "people use Azure Virtual Desktop: judge whether Conditional Access requires MFA for it" },
     "entra-mfa-exempt": { type: "string", multiple: true, help: "object id or user principal name of an account users_mfa_covered does not judge, such as a break-glass account (repeatable or comma-separated); results name it by object id only" },
   },
   emits: ENTRA_CHECKS.map((c) => `entra.${c}`),
@@ -619,6 +641,7 @@ export const entra: Source = {
       staleDays: intOpt(ctx.opts["entra-stale-days"], DEFAULTS.staleDays),
       idleMinutes: intOpt(ctx.opts["entra-idle-minutes"], DEFAULTS.idleMinutes),
       mfaExempt: listOpt(ctx.opts["entra-mfa-exempt"]),
+      avd: ctx.opts["entra-avd"] === true,
     };
     return redact(await entraChecks(api, tenant, o, ctx.now), [ctx.env[ENTRA_ENV.secret]]);
   },

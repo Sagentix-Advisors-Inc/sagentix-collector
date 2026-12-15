@@ -1,0 +1,63 @@
+{
+ "source": "atlassian",
+ "title": "Atlassian organization (Cloud Admin API, organization API key with read scopes)",
+ "readScopes": [
+  "An organization API key with the scopes read:accounts:admin, read:directories:admin, read:domains:admin, read:tokens:admin, read:keys:admin and read:events:admin"
+ ],
+ "checks": [
+  {
+   "id": "atlassian.org_admins_limited",
+   "title": "At most --atlassian-max-org-admins people are organization admins",
+   "scope": "The number holding atlassian/org-admin in the organization's user statistics. Site and product admins are not counted.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "atlassian.managed_accounts_2sv",
+   "title": "Every active managed account has two-step verification on",
+   "scope": "mfaEnabled on each active account the organization manages. Skipped when --atlassian-idp names the identity provider people sign in through: the second factor is judged there. Whether the authentication policy makes it mandatory is not shown by any Atlassian API.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "atlassian.managed_accounts_dormant",
+   "title": "No managed account with product access has gone --atlassian-dormant-days days without activity",
+   "scope": "Active managed accounts that open at least one product, by the last activity Atlassian records (up to 24 hours late). An account that never came is counted once it is that old.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "atlassian.external_users_not_admin",
+   "title": "No external user holds an admin role in the Atlassian organization",
+   "scope": "Active accounts the organization does not manage (claimStatus unmanaged) and the organization, site and user-access admin roles they hold. An account on your own domain that was never claimed counts as external.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "atlassian.domain_verified",
+   "title": "At least one of the organization's email domains is verified with Atlassian",
+   "scope": "The claim status of the organization's domains. Which accounts on the domain were then claimed is not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "atlassian.user_tokens_expire",
+   "title": "Every usable Atlassian API token of a managed account has an expiry date",
+   "scope": "The API tokens of the organization's managed accounts that are allowed and not yet expired. The expiry policy itself is not shown by any Atlassian API.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "atlassian.user_tokens_unused",
+   "title": "No usable Atlassian API token of a managed account has gone --atlassian-token-idle-days days without use",
+   "scope": "The API tokens of managed accounts that are allowed and not yet expired, by last use, or by creation when never used.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "atlassian.org_keys_scoped",
+   "title": "Every organization API key is limited by scopes",
+   "scope": "The organization's own API keys that have not expired. Which scopes each one holds is not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "atlassian.audit_events_recorded",
+   "title": "The Atlassian organization audit log holds events from the last 30 days",
+   "scope": "Whether the organization audit log returns an event from the last 30 days. Without Atlassian Guard or an Enterprise plan it stores none.",
+   "evidenceType": "Audit Record"
+  }
+ ]
+}

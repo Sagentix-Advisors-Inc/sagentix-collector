@@ -7,6 +7,7 @@ import { parseXml, deepText } from "../../../src/sources/aws/xml.ts";
 import type { HttpReply } from "../../../src/sources/shared-cloud.ts";
 import type { OptionValue, Result } from "../../../src/types.ts";
 import { NOW, inDays } from "../../helpers.ts";
+import { serviceRoutes } from "./aws_services.ts";
 
 export const ACCT = "111122223333";
 export const xml = (body: string, status = 200): HttpReply => ({ status, headers: { "content-type": "text/xml" }, body: `<?xml version="1.0" encoding="UTF-8"?>${body}` });
@@ -25,7 +26,9 @@ export const userRow = (name: string, console: boolean, mfa: boolean, keyRotated
 
 export const sgXml = (perms: string) => xml(`<DescribeSecurityGroupsResponse><requestId>r</requestId><securityGroupInfo><item><ownerId>${ACCT}</ownerId><groupId>sg-1</groupId><groupName>web</groupName><ipPermissions>${perms}</ipPermissions><ipPermissionsEgress><item><ipProtocol>-1</ipProtocol><ipRanges><item><cidrIp>0.0.0.0/0</cidrIp></item></ipRanges></item></ipPermissionsEgress></item></securityGroupInfo></DescribeSecurityGroupsResponse>`);
 export const perm = (proto: string, from: number, to: number, cidr: string) => `<item><ipProtocol>${proto}</ipProtocol><fromPort>${from}</fromPort><toPort>${to}</toPort><ipRanges><item><cidrIp>${cidr}</cidrIp></item></ipRanges><ipv6Ranges/></item>`;
-export const rdsXml = (enc: boolean, pub: boolean, keep: number) => xml(`<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>db1</DBInstanceIdentifier><StorageEncrypted>${enc}</StorageEncrypted><PubliclyAccessible>${pub}</PubliclyAccessible><BackupRetentionPeriod>${keep}</BackupRetentionPeriod></DBInstance></DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>`);
+/** One DB instance. `more` adds or replaces the settings of the 2026-12-14 checks; the default passes each one. */
+export const RDS_GOOD = `<Engine>mysql</Engine><EngineVersion>8.4.6</EngineVersion><DeletionProtection>true</DeletionProtection><AutoMinorVersionUpgrade>true</AutoMinorVersionUpgrade><IAMDatabaseAuthenticationEnabled>true</IAMDatabaseAuthenticationEnabled><MultiAZ>true</MultiAZ><DBParameterGroups><DBParameterGroup><DBParameterGroupName>app-mysql84</DBParameterGroupName></DBParameterGroup></DBParameterGroups>`;
+export const rdsXml = (enc: boolean, pub: boolean, keep: number, more: string = RDS_GOOD) => xml(`<DescribeDBInstancesResponse><DescribeDBInstancesResult><DBInstances><DBInstance><DBInstanceIdentifier>db1</DBInstanceIdentifier><DBInstanceArn>arn:aws:rds:us-east-1:${ACCT}:db:db1</DBInstanceArn>${more}<StorageEncrypted>${enc}</StorageEncrypted><PubliclyAccessible>${pub}</PubliclyAccessible><BackupRetentionPeriod>${keep}</BackupRetentionPeriod></DBInstance></DBInstances></DescribeDBInstancesResult></DescribeDBInstancesResponse>`);
 export const pab = (v: boolean) => xml(`<PublicAccessBlockConfiguration xmlns="http://awss3control.amazonaws.com/doc/2018-08-20/"><BlockPublicAcls>true</BlockPublicAcls><IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>${v}</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>`);
 
 export type Route = HttpReply | ((req: AwsRequest) => HttpReply);
@@ -57,7 +60,8 @@ export function strong(): Record<string, Route> {
     "iam GetCredentialReport": xml(`<GetCredentialReportResponse><GetCredentialReportResult><Content>${report([ROOT_ROW, userRow("alice.smith", true, true, inDays(-10)), userRow("ci-deployer", false, false, inDays(-30))])}</Content><ReportFormat>text/csv</ReportFormat><GeneratedTime>2026-10-15T11:00:00Z</GeneratedTime></GetCredentialReportResult></GetCredentialReportResponse>`),
     "iam ListUsers": xml(`<ListUsersResponse><ListUsersResult><IsTruncated>false</IsTruncated><Users><member><UserName>alice.smith</UserName><UserId>AIDAALICE0000000001</UserId></member><member><UserName>ci-deployer</UserName><UserId>AIDACIDEP0000000002</UserId></member></Users></ListUsersResult></ListUsersResponse>`),
     "iam GetAccountPasswordPolicy": xml(`<GetAccountPasswordPolicyResponse><GetAccountPasswordPolicyResult><PasswordPolicy><MinimumPasswordLength>14</MinimumPasswordLength><PasswordReusePrevention>24</PasswordReusePrevention></PasswordPolicy></GetAccountPasswordPolicyResult></GetAccountPasswordPolicyResponse>`),
-    "cloudtrail DescribeTrails": json({ trailList: [{ Name: "org", TrailARN: `arn:aws:cloudtrail:us-east-1:${ACCT}:trail/org`, HomeRegion: "us-east-1", IsMultiRegionTrail: true, LogFileValidationEnabled: true, KmsKeyId: `arn:aws:kms:us-east-1:${ACCT}:key/k1`, S3BucketName: "trail-logs" }] }),
+    "cloudtrail DescribeTrails": json({ trailList: [{ Name: "org", TrailARN: `arn:aws:cloudtrail:us-east-1:${ACCT}:trail/org`, HomeRegion: "us-east-1", IsMultiRegionTrail: true, LogFileValidationEnabled: true, KmsKeyId: `arn:aws:kms:us-east-1:${ACCT}:key/k1`, S3BucketName: "trail-logs",
+      CloudWatchLogsLogGroupArn: `arn:aws:logs:us-east-1:${ACCT}:log-group:trail:*` }] }),
     "cloudtrail GetTrailStatus": json({ IsLogging: true }),
     "guardduty GET /detector": json({ detectorIds: ["d1"] }),
     "guardduty GET /detector/d1": json({ status: "ENABLED", findingPublishingFrequency: "SIX_HOURS", features: [{ name: "CLOUD_TRAIL", status: "ENABLED" }, { name: "EBS_MALWARE_PROTECTION", status: "ENABLED" }] }),
@@ -86,6 +90,7 @@ export function strong(): Record<string, Route> {
     "access-analyzer GET /analyzer": json({ analyzers: [{ name: "account", status: "ACTIVE", type: "ACCOUNT" }] }),
     "ec2 DescribeInstances": instancesXml("i-0abc"),
     "ssm ListResourceComplianceSummaries": json({ ResourceComplianceSummaryItems: [patchItem("i-0abc", "COMPLIANT")] }),
+    ...serviceRoutes(),
   };
 }
 

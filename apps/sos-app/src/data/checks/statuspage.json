@@ -1,0 +1,33 @@
+{
+ "source": "statuspage",
+ "title": "Atlassian Statuspage (the page's public status API, no key)",
+ "readScopes": [
+  "None: the two reads are public. Statuspage has no read-only key (https://support.atlassian.com/statuspage/docs/what-are-the-different-apis-under-statuspage/), so the collector never asks for one"
+ ],
+ "checks": [
+  {
+   "id": "statuspage.incidents_updated",
+   "title": "Every resolved incident on the status page was updated at least twice",
+   "scope": "Incidents published on the public page in the last --statuspage-lookback-days, among the 50 most recent Statuspage shows without a key. An incident that was never published is not seen. The result carries the list of the last --statuspage-population-days for an auditor's sample.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "statuspage.incidents_notified",
+   "title": "Every incident on the status page was sent to its subscribers",
+   "scope": "Incidents published in the last --statuspage-lookback-days, among the 50 most recent: each has at least one update sent with notifications on. Who subscribes, and who received it, is not shown without a key.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "statuspage.major_incident_postmortems",
+   "title": "Every major or critical incident on the status page has a published postmortem",
+   "scope": "Judged only when --statuspage-postmortem-days is given: major and critical incidents of the lookback window, among the 50 most recent, resolved longer ago than that. What the postmortem says is not judged.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "statuspage.maintenance_announced",
+   "title": "Every maintenance was announced on the status page at least --statuspage-notice-hours hours before",
+   "scope": "Maintenances that started in the last --statuspage-lookback-days, among the 50 most recent: when each was published against when it was due to start. The result carries the list of the last --statuspage-population-days for an auditor's sample.",
+   "evidenceType": "Audit Record"
+  }
+ ]
+}

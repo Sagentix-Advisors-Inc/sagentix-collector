@@ -426,14 +426,14 @@ const jq = (p: string) => new URL(`https://x${p}`).searchParams.get("jql") ?? ""
 
 test("jira: describe lists every query given, or says none was", () => {
   const d = jira.describe!(JOPTS);
-  assert.match(d, /^jira changes, incidents, security issues, log reviews, deletion requests, disaster recovery tests, access reviews, /);
+  assert.match(d, /^jira changes, incidents, access requests, security issues, log reviews, deletion requests, disaster recovery tests, access reviews, /);
   assert.match(d, /, availability and recovery design reviews; last 90 days$/);
   assert.equal(jira.describe!({ "jira-lookback-days": "30", "jira-change-jql": " " }), "jira (no query given); last 30 days");
 });
 
 test("jira: a non-JSON answer, or Jira's errors object, gives skipped with the reason", async () => {
   const html = await jrun(fakeJira(jStrong(), [], () => ({ status: 200, headers: {}, body: "<html>login</html>" })));
-  for (const x of html) { assert.equal(x.result, "skipped", x.check); assert.match(x.detail, /search not readable: HTTP 200$|^give /); }
+  for (const x of html) { assert.equal(x.result, "skipped", x.check); assert.match(x.detail, /search not readable: HTTP 200$|^give |^permission schemes not readable: HTTP 200$/); }
   const errs = one(await jrun(fakeJira(jStrong(), [], (p) => (jq(p).includes("CHG") ? reply(400, { errors: { jql: "Field 'x' does not exist" } }) : undefined))), "jira.change_approval");
   assert.equal(errs.result, "skipped");
   assert.equal(errs.detail, "search not readable: HTTP 400: Field 'x' does not exist");

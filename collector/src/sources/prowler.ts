@@ -4,8 +4,10 @@
 // Finding becomes one result, `prowler.<provider>.<CheckID>`; a check sos-app's catalogue
 // (apps/sos-app/src/data/checks/prowler_<provider>.json) does not list is dropped and counted.
 //
-// Fields read, checked against Prowler 5.45.0, the pinned release (tag 5.45.0, commit bffc884; read 2026-10-20):
-// https://github.com/prowler-cloud/prowler/blob/5.45.0/prowler/lib/outputs/ocsf/ocsf.py writes metadata.event_code
+// Fields read, checked against Prowler 5.52.0, the pinned release everywhere (catalogues, remediation, runner image,
+// lock file; tag 5.52.0, commit dea6645; re-read 2026-12-15, first read at 5.45.0 on 2026-10-20). Prowler 5.53.0 to
+// 5.55.0 (release notes read 2026-12-15) change none of these fields; moving to one goes through the engine-update path.
+// https://github.com/prowler-cloud/prowler/blob/5.52.0/prowler/lib/outputs/ocsf/ocsf.py writes metadata.event_code
 // (the CheckID), finding_info.analytic.uid, status_code (PASS, FAIL, MANUAL), status "Suppressed" when muted,
 // status_detail, message, resources[].uid/name/region (namespace for Kubernetes), cloud.account.uid, cloud.region
 // and unmapped.provider; prowler/lib/cli/parser.py still has --output-filename, --output-directory, --no-banner and

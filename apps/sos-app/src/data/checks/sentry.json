@@ -1,0 +1,45 @@
+{
+ "source": "sentry",
+ "title": "Sentry (web API, a service-account token with org:read, member:read and project:read)",
+ "readScopes": [
+  "A service account with Organization, Member and Project set to Read (scopes org:read, member:read, project:read); on self-hosted Sentry, an internal integration with the same read scopes (https://docs.sentry.io/organization/service-accounts/)"
+ ],
+ "checks": [
+  {
+   "id": "sentry.sso_required",
+   "title": "Members must sign in to Sentry through single sign-on",
+   "scope": "hasAuthProvider and requiresSso on the organization. Skipped when requiresSso is not shown to the token.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "sentry.two_factor_required",
+   "title": "Members who sign in with a Sentry password must use two-factor authentication",
+   "scope": "require2FA on the organization; passes when single sign-on is required, since no member then signs in with a Sentry password.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "sentry.members_strong_sign_in",
+   "title": "Every member is linked to single sign-on, or has two-factor authentication on",
+   "scope": "Members who have joined (pending invitations left out): the sso:linked flag when a provider is set up, else the user's has2fa.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "sentry.owners_limited",
+   "title": "At most --sentry-max-owners members are owners or managers",
+   "scope": "orgRole owner or manager among members who have joined.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "sentry.data_scrubbing_on",
+   "title": "Sentry's data scrubber and its default rules are on for the organization, or for every project",
+   "scope": "dataScrubber and dataScrubberDefaults: the organization's switch overrides the projects', so projects are read only when it is off (at most 200).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "sentry.ip_scrubbing_on",
+   "title": "Sentry does not store IP addresses, for the organization or every project",
+   "scope": "scrubIPAddresses: the organization's switch, else each project's (at most 200).",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

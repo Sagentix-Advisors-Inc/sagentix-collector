@@ -30,6 +30,6 @@ export const C: Contract = {
   fails: {
     sending_domains_authenticated: { "/domains/d1": ok(domain("d1", "sagentix.example", "partially_verified", [rec("SPF", "MX"), rec("DKIM", "TXT", "failed")])) },
     api_keys_rotated: { "/api-keys": list([{ id: "k1", created_at: ago(400), last_used_at: ago(1) }]) },
-    api_keys_in_use: { "/api-keys": list([{ id: "k1", created_at: ago(10), last_used_at: null }]) },
+    api_keys_in_use: { "/api-keys": list([{ id: "k1", created_at: ago(120), last_used_at: ago(100) }]) },
   },
 };

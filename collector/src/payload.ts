@@ -39,12 +39,12 @@ export function vet(results: Result[], catalog: Map<string, CatalogCheck>): { re
     const key = `${r.check}|${resource}`;
     if (seen.has(key)) { duplicates.push(key); continue; }
     seen.add(key);
-    out.push({ ...readOf(r), check: r.check, resource, result: r.result, detail: r.detail.trim().slice(0, MAX_DETAIL) });
+    out.push({ ...readOf(r), check: r.check, resource, result: r.result, detail: r.detail.trim().slice(0, MAX_DETAIL), ...(r.population ? { population: r.population } : {}) });
   }
   return { results: out, unknown: [...unknown], duplicates };
 }
 
-const READ_KEYS = ["method", "observedAt", "expected", "observed", "itemsRead", "pagesRead", "complete", "apiError"] as const;
+const READ_KEYS = ["method", "observedAt", "expected", "observed", "itemsRead", "pagesRead", "complete", "apiError", "environment"] as const;
 /** The provenance fields a result carries, without undefined ones (they would change nothing, but keep the JSON short). */
 function readOf(r: Result): Read {
   const out: Record<string, unknown> = {};

@@ -1,0 +1,57 @@
+{
+ "source": "zendesk",
+ "title": "Zendesk (Support API, an admin's OAuth client limited to read scopes)",
+ "readScopes": [
+  "An OAuth confidential client of an admin, allowed only the scopes read, security:read, account_settings:read and users:read; the read scope reaches every GET of the account (Zendesk documents nothing narrower for the OAuth client list) and none of them writes"
+ ],
+ "checks": [
+  {
+   "id": "zendesk.agents_sso_enforced",
+   "title": "Zendesk team members must sign in through single sign-on",
+   "scope": "authentication.agent.enforce_sso in the security settings.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "zendesk.agents_2fa_required",
+   "title": "Zendesk team members who sign in with a Zendesk password must use two-factor authentication",
+   "scope": "authentication.agent.two_factor_enforce; passes when single sign-on is enforced, since no team member then signs in with a Zendesk password.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "zendesk.admins_limited",
+   "title": "At most --zendesk-max-admins people are active Zendesk admins",
+   "scope": "Users with role admin, active and not suspended, the account owner included.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "zendesk.api_tokens_off",
+   "title": "Zendesk API token access is off",
+   "scope": "settings.api.api_token_access in the account settings: API tokens carry every right of the person who uses them.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "zendesk.oauth_clients_scoped",
+   "title": "Every Zendesk OAuth client is limited to named scopes",
+   "scope": "scopes on each OAuth client; an empty list means unrestricted.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "zendesk.audit_log_available",
+   "title": "The Zendesk audit log is readable and holds entries",
+   "scope": "One page of /api/v2/audit_logs. The audit log comes with the Enterprise plan: a 403 is skipped, never failed.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "zendesk.secure_downloads_on",
+   "title": "Zendesk attachments open only for a signed-in user",
+   "scope": "settings.tickets.private_attachments (Allow secure downloads).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "zendesk.ip_restriction_on",
+   "title": "Zendesk sign-in is limited to allowed IP ranges",
+   "scope": "Judged only when --zendesk-require-ip-restriction is given: ip.ip_restriction_enabled in the security settings.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

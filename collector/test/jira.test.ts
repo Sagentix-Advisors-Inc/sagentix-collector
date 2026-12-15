@@ -2,7 +2,8 @@
 // pagination, throttling and secret hygiene. No network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { JIRA_CHECKS, fetchJira, jira, type JiraTransport } from "../src/sources/jira.ts";
+import { line, population, populationDays } from "../src/population.ts";
+import { JIRA_CHECKS, approves, fetchJira, jira, type JiraTransport } from "../src/sources/jira.ts";
 import type { HttpReply } from "../src/sources/shared-cloud.ts";
 import type { OptionValue, Result } from "../src/types.ts";
 import { NOW, ago, reply, OPTS, ROUTES, review, pir, strong, fakeJira, type Issues, type Fixture } from "./fixtures/cloud/jira.ts";
@@ -40,7 +41,8 @@ test("security_issue_age fails when an old open security issue exists; the JQL a
 
 test("no query or no records gives skipped, never pass", async () => {
   let rs = await run(fakeJira(strong()), {});
-  for (const r of rs) assert.equal(r.result, "skipped", r.check);
+  // The permission schemes need no query: that check answers on its own.
+  for (const r of rs) if (r.check !== "jira.no_public_projects") assert.equal(r.result, "skipped", r.check);
   rs = await run(fakeJira({ changes: [], incidents: [], security: [] }));
   assert.equal(one(rs, "post_incident_reviews").result, "skipped");
   assert.equal(one(rs, "data_deletion_requests").result, "skipped");
@@ -69,7 +71,7 @@ test("nextPageToken pagination: issues on both pages are counted", async () => {
   });
   const r = one(await run(t), "change_approval");
   assert.match(r.detail, /^3 change/); assert.equal(r.result, "fail"); assert.match(r.detail, /CHG-7/);
-  assert.equal(calls.filter((c) => c.includes("CHG")).length, 2);
+  assert.equal(calls.filter((c) => c.includes("CHG")).length, 4);   // two pages for the judged window, two for the sampled one
 });
 
 test("a 429 is retried after Retry-After, then the answer is used", async () => {
@@ -81,12 +83,12 @@ test("a 429 is retried after Retry-After, then the answer is used", async () => 
   assert.deepEqual(waits, [2000]);
 });
 
-test("only created, resolutiondate and the approval field are asked for; never summary or description", async () => {
+test("only dates, type, status, links and the approval field are asked for; never summary or description", async () => {
   const calls: string[] = [];
   await run(fakeJira(strong(), calls));
-  for (const c of calls) {
+  for (const c of calls.filter((x) => x.includes("/search/jql"))) {
     const fields = new URL(`https://x${c}`).searchParams.get("fields")!.split(",");
-    for (const f of fields) assert.ok(["created", "resolutiondate", "customfield_10050", "issuelinks"].includes(f), f);
+    for (const f of fields) assert.ok(["created", "resolutiondate", "customfield_10050", "issuelinks", "issuetype", "status"].includes(f), f);
   }
 });
 
@@ -129,7 +131,7 @@ test("post_incident_reviews: a resolved incident without a linked review of the 
 test("the recent-review checks pass on a resolution inside the allowed age and fail when there is none", async () => {
   const calls: string[] = [];
   const rs = await run(fakeJira(strong(), calls));
-  const jql = (kw: string) => calls.map((c) => new URL(`https://x${c}`).searchParams.get("jql")!).find((q) => q.includes(kw));
+  const jql = (kw: string) => calls.map((c) => new URL(`https://x${c}`).searchParams.get("jql") ?? "").find((q) => q.includes(kw));
   assert.equal(jql("DRTEST"), "(project = OPS AND labels = DRTEST) AND statusCategory = Done AND resolved >= -365d");
   assert.equal(jql("ACCREV"), "(project = OPS AND labels = ACCREV) AND statusCategory = Done AND resolved >= -90d");
   assert.match(one(rs, "dr_test_recent").detail, /the latest OPS-10 on 2026-03-29/);
@@ -154,4 +156,60 @@ test("data_deletion_requests: a request closed late, or open past the SLA, fails
   const r = one(await run(fakeJira(f)), "data_deletion_requests");
   assert.equal(r.result, "fail"); assert.match(r.detail, /PRIV-3/); assert.match(r.detail, /1 open and still inside 30 days/);
   assert.equal(one(await run(fakeJira(f), { ...OPTS, "jira-deletion-sla-days": "60" }), "data_deletion_requests").result, "pass");
+});
+
+// ── Populations, access requests and public projects (2026-12-14) ────────────────────────────────
+
+test("change, incident and access-request results carry the year's list, by key, type, status and days only", async () => {
+  const f = strong();
+  f.changes.push({ key: "CHG-0", fields: { created: ago(24 * 200), customfield_10050: null, issuetype: { name: "Change | x" }, status: { name: "Done" }, summary: "never sent" } });
+  const rs = await run(fakeJira(f));
+  const c = one(rs, "change_approval").population!;
+  assert.deepEqual([c.kind, c.from, c.to, c.complete], ["changes", "2025-10-15", "2026-10-15", true]);
+  assert.deepEqual(c.items, ["CHG-1 | created 2026-10-13 | approval recorded", "CHG-2 | created 2026-10-14 | approval recorded", "CHG-0 | Change x | Done | created 2026-03-29 | no approval recorded"]);
+  assert.equal(one(rs, "incident_sla").population!.kind, "incidents");
+  assert.deepEqual(one(rs, "access_request_approval").population!.items, ["ACR-1 | Access request | Done | created 2026-10-12 | resolved 2026-10-12 | approval recorded"]);
+  assert.ok(!JSON.stringify(rs).includes("never sent"));
+});
+
+test("a list longer than the collector reads is never a complete pass or a complete population", async () => {
+  let n = 0;
+  const t = fakeJira(strong(), [], (p) => (p.includes("CHG") ? reply(200, { issues: [{ key: `CHG-${++n}`, fields: { created: ago(2), customfield_10050: "ok" } }], nextPageToken: `t${n}`, isLast: false }) : undefined));
+  const r = one(await run(t), "change_approval");
+  assert.equal(r.result, "pass"); assert.equal(r.complete, false); assert.equal(r.population!.complete, false);
+  assert.match(r.detail, /only the first 5000 were read/);
+});
+
+test("access_request_approval fails without an approval; with no approval field it is skipped, but the list is there", async () => {
+  const f = strong(); f.ACR.push({ key: "ACR-2", fields: { created: ago(5), customfield_10050: null } });
+  const bad = one(await run(fakeJira(f)), "access_request_approval");
+  assert.equal(bad.result, "fail"); assert.match(bad.detail, /ACR-2/);
+  const none = one(await run(fakeJira(strong()), { ...OPTS, "jira-approval-field": undefined }), "access_request_approval");
+  assert.equal(none.result, "skipped"); assert.equal(none.population!.items.length, 1);
+});
+
+test("no_public_projects fails on a scheme that lets anyone in, and is skipped when the permissions are not shown", async () => {
+  const at = (schemes: unknown) => fakeJira(strong(), [], (p) => (p.startsWith("/rest/api/3/permissionscheme") ? reply(200, { permissionSchemes: schemes }) : undefined));
+  const bad = one(await run(at([{ id: 7, name: "Secret name", permissions: [{ holder: { type: "anyone" }, permission: "BROWSE_PROJECTS" }] }])), "no_public_projects");
+  assert.equal(bad.result, "fail"); assert.match(bad.detail, /scheme 7: BROWSE_PROJECTS/); assert.ok(!bad.detail.includes("Secret name"));
+  for (const x of [[], [{ id: 7 }]]) assert.equal(one(await run(at(x)), "no_public_projects").result, "skipped");
+});
+
+test("the API gateway's address works as the base, for a token with scopes", async () => {
+  let url = "";
+  const t = fetchJira("https://api.atlassian.com/ex/jira/0f3c2a9e-7b1d-4c55-9a0e-1d2c3b4a5f60/", "a@b.c", "tok", (async (u: string) => { url = u; return new Response("{}", { status: 200 }); }) as unknown as typeof fetch);
+  await t.get("/rest/api/3/permissionscheme");
+  assert.equal(url, "https://api.atlassian.com/ex/jira/0f3c2a9e-7b1d-4c55-9a0e-1d2c3b4a5f60/rest/api/3/permissionscheme");
+});
+
+test("an approval that was refused, or still waits, is not an approval", () => {
+  for (const no of [null, "", [], "Rejected", { value: "Pending" }, "Refusée", "En attente", [{ finalDecision: "declined" }], [{ finalDecision: "approved" }, { finalDecision: "pending" }]]) assert.equal(approves(no), false, JSON.stringify(no));
+  for (const yes of ["approved", "2026-12-01", { accountId: "abc", displayName: "Pat Waiting" }, { value: "Approved" }, [{ finalDecision: "approved" }], [{ accountId: "a" }]]) assert.equal(approves(yes), true, JSON.stringify(yes));
+});
+
+test("a population too large for one push is cut and says so", () => {
+  const wide = Array.from({ length: 5000 }, (_, i) => line(`CHG-${i}`, "\u8b8a".repeat(120)));
+  const p = population("changes", new Date("2026-01-01"), NOW, wide, true);
+  assert.equal(p.complete, false); assert.ok(p.items.length < 5000); assert.ok(Buffer.byteLength(JSON.stringify(p.items)) <= 1_900_000);
+  assert.equal(populationDays(800000), 3650); assert.equal(populationDays(30, 90), 90);
 });

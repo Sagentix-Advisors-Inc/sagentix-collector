@@ -284,6 +284,10 @@ RUN trivy --version && gitleaks version && scorecard version \
     && /opt/scubagoggles/bin/python -c "from scubagoggles.config import UserConfig; from scubagoggles.run_rego import find_opa; print('scubagoggles uses', find_opa(UserConfig().opa_dir))" \
     && w="$(find /opt /usr/local -writable -print -quit)" && if [ -n "$w" ]; then echo "uid 10001 can write $w" >&2; exit 1; fi \
     && touch /out/.probe && rm /out/.probe
+# The two folders a run writes, for a container whose root file system is read-only (deploy/aws/). Amazon ECS gives an
+# empty volume to root unless the image declares the path here, and then keeps the folder's owner and mode
+# (docs.aws.amazon.com/AmazonECS/latest/developerguide/bind-mounts.html, read 2026-12-14). `docker run --rm` removes them.
+VOLUME ["/out", "/tmp"]
 WORKDIR /opt/sagentix/collector
 # An absolute path: `docker run -w /work` (the Docker google-login line sos-app generates) moves the working directory.
 ENTRYPOINT ["node", "/opt/sagentix/collector/src/cli.ts"]

@@ -25,10 +25,14 @@
 //   backup GET /backup-jobs/ (ListBackupJobs)                 backup:ListBackupJobs
 //   backup GET /restore-jobs/ (ListRestoreJobs)               backup:ListRestoreJobs
 //   access-analyzer GET /analyzer (ListAnalyzers)             access-analyzer:ListAnalyzers
+// The checks added on 2026-12-14 are in services.ts and databases.ts, each file with its own list of calls.
 
 import type { Result } from "../../types.ts";
 import { ADMIN_PORTS, Results, ageDays, arr, isObj, j, rangeHits, str } from "../shared-cloud.ts";
 import { Aws, awsWhy, errorOf, jsonReq, queryReq, restReq, type AwsRequest } from "./api.ts";
+import { RDS_MORE, productionAccount, productionSnapshots, rdsMore } from "./databases.ts";
+import { DEFAULT_ENVIRONMENT_TAG, Environments, taggedResources } from "./environments.ts";
+import { DEFAULT_DRIFT_MAX_DAYS, DEFAULT_SESSION_MAX_HOURS, cloudFormation, cognito, ecs, identityCenter, loadBalancers, route53, trailAlarms, workSpaces } from "./services.ts";
 import { deep, deepText, items, kidText, kids, path, type XNode } from "./xml.ts";
 
 export const AWS_CHECKS = [
@@ -39,6 +43,17 @@ export const AWS_CHECKS = [
   "backup_plans_exist", "vpc_flow_logs", "access_analyzer_enabled",
   "iam_users_inactive", "s3_bucket_not_public", "guardduty_malware_protection", "ssm_patch_compliance",
   "backup_jobs_succeeded", "restore_tested", "s3_object_lock_in_use",
+  // 2026-12-14 (services.ts, databases.ts)
+  "identity_center_session_length",
+  "cognito_mfa_required", "cognito_password_policy", "cognito_threat_protection", "cognito_deletion_protection", "cognito_client_tokens",
+  "ecs_not_privileged", "ecs_non_root_user", "ecs_readonly_root_fs", "ecs_host_isolation", "ecs_no_plaintext_secrets", "ecs_logging", "ecs_no_public_ip",
+  "elb_https_redirect", "elb_tls_policy", "elb_access_logs", "elb_deletion_protection",
+  "route53_dnssec", "route53_query_logging", "route53_domain_lock", "route53_domain_renewal",
+  "cfn_termination_protection", "cfn_no_drift",
+  "workspaces_encrypted", "workspaces_ip_restricted", "workspaces_second_factor", "workspaces_maintenance",
+  "rds_deletion_protection", "rds_minor_upgrades", "rds_password_managed", "rds_tls_required", "rds_multi_az",
+  "alarm_root_use", "alarm_iam_changes", "alarm_signin_failures",
+  "prod_own_account", "prod_snapshots_stay",
 ] as const;
 export type AwsCheck = (typeof AWS_CHECKS)[number];
 
@@ -52,7 +67,24 @@ export const DEFAULT_BACKUP_WINDOW_DAYS = 7;
 /** A restore test is expected at least once a year (NIST SP 800-53 Rev. 5 CP-4 and CP-9(1) leave the frequency to the organization). */
 export const DEFAULT_RESTORE_TEST_DAYS = 365;
 
-export interface AwsOptions { regions: string[]; keyMaxAgeDays: number; inactiveDays: number; now: Date; backupWindowDays: number; restoreTestDays: number }
+export interface AwsOptions { regions: string[]; keyMaxAgeDays: number; inactiveDays: number; now: Date; backupWindowDays: number; restoreTestDays: number;
+  /** 2026-12-14: what the account and the others are used for, the tag that says it, and two limits. */
+  environments?: Environments; environmentTag?: string; sessionMaxHours?: number; driftMaxDays?: number }
+
+/** What an account without the service reads as, for a check with nothing to judge: skipped, never a pass. */
+const NOTHING: Partial<Record<AwsCheck, string>> = {
+  identity_center_session_length: "no IAM Identity Center instance", cognito_client_tokens: "no Cognito app client",
+  ecs_no_public_ip: "no ECS service", elb_tls_policy: "no load balancer", elb_deletion_protection: "no load balancer",
+  elb_https_redirect: "no application load balancer", elb_access_logs: "no application load balancer",
+  route53_dnssec: "no public hosted zone", route53_query_logging: "no public hosted zone",
+  route53_domain_lock: "no domain registered with Route 53", route53_domain_renewal: "no domain registered with Route 53",
+  cfn_termination_protection: "no CloudFormation stack", cfn_no_drift: "no CloudFormation stack", workspaces_encrypted: "no WorkSpace",
+  rds_tls_required: "no RDS DB instance whose engine has a parameter that requires TLS", rds_multi_az: "no RDS DB instance outside a cluster",
+};
+const nothing = (c: AwsCheck): string => NOTHING[c] ?? (c.startsWith("cognito_") ? "no Cognito user pool" : c.startsWith("ecs_") ? "no task definition in use in ECS"
+  : c.startsWith("workspaces_") ? "no WorkSpaces directory" : c.startsWith("rds_") ? "no RDS DB instance" : "nothing to judge");
+/** The checks of one account as a whole: Route 53 has no region. */
+const GLOBAL: ReadonlySet<string> = new Set(["route53_dnssec", "route53_query_logging", "route53_domain_lock", "route53_domain_renewal"]);
 
 const IAM_V = "2010-05-08", EC2_V = "2016-11-15", RDS_V = "2014-10-31";
 const MAX_PAGES = 50;
@@ -69,14 +101,18 @@ export async function accountChecks(aws: Aws, account: string, o: AwsOptions): P
   await cloudtrail(aws, out, acct, home);
   const accountBlock = await s3AccountBlock(aws, out, acct, account, home);
   await s3Buckets(aws, out, acct, accountBlock);
+  await trailAlarms(aws, out, acct, account, home);
+  await route53(aws, out, acct);
+  const env = o.environments ?? new Environments(account, new Map());
   let rdsSeen = 0, kmsSeen = 0;
   for (const region of o.regions) {
     const rr = `${acct} region ${region}`;
+    env.learn(await taggedResources(aws, region, o.environmentTag ?? DEFAULT_ENVIRONMENT_TAG));
     await guardduty(aws, out, rr, region);
     await securityhub(aws, out, rr, region);
     await configRecorder(aws, out, rr, region);
     await ebsDefault(aws, out, rr, region);
-    rdsSeen += await rds(aws, out, rr, region);
+    rdsSeen += await rds(aws, out, rr, region, env);
     await securityGroups(aws, out, rr, region);
     kmsSeen += await kms(aws, out, rr, region);
     await backupPlans(aws, out, rr, region);
@@ -85,12 +121,22 @@ export async function accountChecks(aws: Aws, account: string, o: AwsOptions): P
     await flowLogs(aws, out, rr, region);
     await accessAnalyzer(aws, out, rr, region);
     await patchCompliance(aws, out, rr, region);
+    await identityCenter(aws, out, account, rr, region, o.sessionMaxHours ?? DEFAULT_SESSION_MAX_HOURS);
+    await cognito(aws, out, account, rr, region);
+    await ecs(aws, out, rr, region);
+    await loadBalancers(aws, out, rr, region);
+    await cloudFormation(aws, out, rr, region, o.now, o.driftMaxDays ?? DEFAULT_DRIFT_MAX_DAYS);
+    await workSpaces(aws, out, account, rr, region);
+    await productionSnapshots(aws, out, rr, region, env);
   }
+  productionAccount(out, acct, env);
   if (rdsSeen === 0) for (const c of ["rds_encrypted", "rds_not_public", "rds_automated_backups"] as const) {
     if (!out.results.some((r) => r.check === `aws.${c}`)) out.skip(c, acct, `no RDS DB instance in ${o.regions.join(", ")}`);
   }
   if (kmsSeen === 0 && !out.results.some((r) => r.check === "aws.kms_rotation")) out.skip("kms_rotation", acct, `no enabled symmetric customer-managed KMS key in ${o.regions.join(", ")}`);
-  return out.results;
+  const judged = new Set(out.results.map((r) => r.check));
+  for (const c of AWS_CHECKS) if (!judged.has(`aws.${c}`)) out.skip(c, acct, GLOBAL.has(c) ? nothing(c) : `${nothing(c)} in ${o.regions.join(", ")}`);
+  return env.stamp(out.results);
 }
 
 // ── IAM ─────────────────────────────────────────────────────────────────────────────────────────
@@ -522,13 +568,13 @@ async function ebsDefault(aws: Aws, out: Out, rr: string, region: string) {
   out.add("ebs_encryption_default", rr, v === "true" ? "pass" : "fail", `ebsEncryptionByDefault is ${v ?? "absent"}; true required`);
 }
 
-async function rds(aws: Aws, out: Out, rr: string, region: string): Promise<number> {
+async function rds(aws: Aws, out: Out, rr: string, region: string, env: Environments): Promise<number> {
   const all: XNode[] = [];
   let marker: string | undefined;
   for (let p = 0; p < MAX_PAGES; p++) {
     const r = await aws.xml(queryReq("rds", region, "DescribeDBInstances", RDS_V, { MaxRecords: "100", ...(marker ? { Marker: marker } : {}) }));
     if (!r.ok) {
-      out.skipAll(["rds_encrypted", "rds_not_public", "rds_automated_backups"], rr, `DB instances not readable: ${awsWhy(r.r)}`);
+      out.skipAll(["rds_encrypted", "rds_not_public", "rds_automated_backups", ...RDS_MORE], rr, `DB instances not readable: ${awsWhy(r.r)}`);
       return 0;
     }
     const res = deep(r.x, "DescribeDBInstancesResult");
@@ -543,6 +589,7 @@ async function rds(aws: Aws, out: Out, rr: string, region: string): Promise<numb
     out.add("rds_not_public", res, pub === "false" ? "pass" : "fail", `PubliclyAccessible is ${pub ?? "absent"}; false required`);
     out.add("rds_automated_backups", res, keep > 0 ? "pass" : "fail", `BackupRetentionPeriod is ${keep} day(s); 1 or more required`);
   }
+  await rdsMore(aws, out, rr, region, all, env);
   return all.length;
 }
 

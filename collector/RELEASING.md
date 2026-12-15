@@ -39,6 +39,14 @@ cd /tmp/sagentix-collector && git diff --stat   # review, then commit and push
 
 The script refuses to finish if the gate has not passed, or if it finds a control mapping, a policy, a name of the private tree or a key body. Pull requests to the mirror are not merged there; a fix goes into the private tree and reaches the mirror with the next sync.
 
+## The AWS deployment kit
+
+`deploy/aws/` (2026-12-14) reaches customers from the mirror. It needs collector 0.7.0, the first that reads an Amazon Elastic Container Service (ECS) task's role, so `CollectorImage` has no default until that version is stable. When it is, and at each stable release after it, set the parameter's `Default` in `deploy/aws/sagentix-collector.yaml` to `ghcr.io/sagentix-advisors-inc/sagentix-collector-runner@sha256:<digest>` with the digest the channel carries, and sync the mirror again. The `deploy-kit` job of `collector-qa.yml` runs cfn-lint (hash-pinned in `deploy/aws/ci-tools.lock.txt`) and the kit's own tests. On 2026-12-14 the kit ran end to end in Sagentix's account (us-east-2): the unmodified template came up in 63 seconds, Fargate pulled the public 0.6.2 image without credentials in just under two minutes, a run with the secret still empty failed as the README says, and the 0.7.0 code (a test image in a private registry) read the account with the task's role and pushed to dev, by hand and from the schedule. Version 0.6.2 refuses the kit's options and exits 2. Run the unmodified template once more with the published 0.7.0 image before that version goes stable.
+
+## Release order for 0.7.0 (environments)
+
+A result may carry `environment` (production, staging, test or other). sos-app stores it from the release that holds migration 0120; an older sos-app ignores a field it does not know, so either side may ship first. The check catalogue is another matter: sos-app refuses a push that names a check it does not know, so the release with the 37 new `aws.*` checks must reach an environment before a 0.7.0 collector pushes to it.
+
 ## npm trusted publishing
 
 1. Create the npm organization `sagentix-inc` (done 2026-10-17) and turn on two-factor authentication for publishing.

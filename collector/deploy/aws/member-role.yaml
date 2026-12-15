@@ -1,0 +1,37 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  The read-only role the Sagentix Comply collector assumes in one account of your AWS Organization. Deploy it to every
+  account with a CloudFormation StackSet; the collector itself runs from sagentix-collector.yaml in one account only.
+
+Parameters:
+  CollectorRoleArn:
+    Type: String
+    Description: "ReadRoleArn, from the outputs of the sagentix-collector stack."
+    AllowedPattern: "^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$"
+  RoleName:
+    Type: String
+    Default: sagentix-collector-readonly
+    Description: "The same name in every account. Give it to the sagentix-collector stack as OrganizationRoleName."
+    AllowedPattern: "^[A-Za-z0-9_+=,.@-]{1,64}$"
+
+Resources:
+  ReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: "Read-only role of the Sagentix Comply collector"
+      MaxSessionDuration: 3600
+      # One named role in one account may take it, and nobody else.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Ref CollectorRoleArn }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess"
+
+Outputs:
+  ReadRoleArn:
+    Value: !GetAtt ReadRole.Arn

@@ -10,7 +10,8 @@ import { parseXml, deepText } from "../src/sources/aws/xml.ts";
 import type { HttpReply } from "../src/sources/shared-cloud.ts";
 import type { OptionValue, Result } from "../src/types.ts";
 import { NOW, inDays } from "./helpers.ts";
-import { ACCT, xml, json, xmlErr, ec2Err, jsonErr, report, ROOT_ROW, userRow, sgXml, perm, rdsXml, pab, SSE, ALL_USERS, aclXml, bucket, NO_LOCK, instancesXml, patchItem, strong, keyOf, fakeAws, type Route } from "./fixtures/cloud/aws.ts";
+import { ACCT, xml, json, xmlErr, ec2Err, jsonErr, report, ROOT_ROW, userRow, sgXml, perm, rdsXml, RDS_GOOD, pab, SSE, ALL_USERS, aclXml, bucket, NO_LOCK, instancesXml, patchItem, strong, keyOf, fakeAws, type Route } from "./fixtures/cloud/aws.ts";
+import { alarms, dnssec, domains, ecsService, lbAttributes, listeners, parameter, permissionSet, poolClient, restorableBy, rules, stack, tagged, taskDef, topic, userPool, workspace, wsDirectory, FORWARD } from "./fixtures/cloud/aws_services.ts";
 
 async function run(t: AwsTransport | null, opts: Record<string, OptionValue> = {}, env: NodeJS.ProcessEnv = {}): Promise<Result[]> {
   return aws.run({ opts, env, clients: { aws: t }, now: NOW, warn: () => {} });
@@ -46,6 +47,44 @@ const FAILS: Record<string, Record<string, Route>> = {
   s3_bucket_not_public: { "s3 GET /v20180820/configuration/publicAccessBlock": xmlErr(404, "NoSuchPublicAccessBlockConfiguration", "none"), "s3 GET /logs": bucket({ policyPublic: true }) },
   guardduty_malware_protection: { "guardduty GET /detector/d1": json({ status: "ENABLED", features: [{ name: "EBS_MALWARE_PROTECTION", status: "DISABLED" }] }) },
   ssm_patch_compliance: { "ssm ListResourceComplianceSummaries": json({ ResourceComplianceSummaryItems: [patchItem("i-0abc", "NON_COMPLIANT", 3)] }) },
+  // 2026-12-14; their edge cases are in aws_services.test.ts
+  identity_center_session_length: { "sso DescribePermissionSet": permissionSet("PT12H") },
+  cognito_mfa_required: { "cognito-idp DescribeUserPool": userPool({ MfaConfiguration: "OPTIONAL" }) },
+  cognito_password_policy: { "cognito-idp DescribeUserPool": userPool({ Policies: { PasswordPolicy: { MinimumLength: 8, TemporaryPasswordValidityDays: 7 } } }) },
+  cognito_threat_protection: { "cognito-idp DescribeUserPool": userPool({ UserPoolAddOns: { AdvancedSecurityMode: "AUDIT" } }) },
+  cognito_deletion_protection: { "cognito-idp DescribeUserPool": userPool({ DeletionProtection: "INACTIVE" }) },
+  cognito_client_tokens: { "cognito-idp DescribeUserPoolClient": poolClient({ RefreshTokenValidity: 365 }) },
+  ecs_not_privileged: { "ecs DescribeTaskDefinition": taskDef({ privileged: true }) },
+  ecs_non_root_user: { "ecs DescribeTaskDefinition": taskDef({ user: undefined }) },
+  ecs_readonly_root_fs: { "ecs DescribeTaskDefinition": taskDef({ readonlyRootFilesystem: undefined }) },
+  ecs_host_isolation: { "ecs DescribeTaskDefinition": taskDef({}, { pidMode: "host" }) },
+  ecs_no_plaintext_secrets: { "ecs DescribeTaskDefinition": taskDef({ environment: [{ name: "DB_PASSWORD", value: "hunter2" }] }) },
+  ecs_logging: { "ecs DescribeTaskDefinition": taskDef({ logConfiguration: undefined }) },
+  ecs_no_public_ip: { "ecs DescribeServices": ecsService("ENABLED") },
+  elb_https_redirect: { "elasticloadbalancing DescribeRules": rules(FORWARD) },
+  elb_tls_policy: { "elasticloadbalancing DescribeListeners": listeners("ELBSecurityPolicy-2016-08") },
+  elb_access_logs: { "elasticloadbalancing DescribeLoadBalancerAttributes": lbAttributes(false, true) },
+  elb_deletion_protection: { "elasticloadbalancing DescribeLoadBalancerAttributes": lbAttributes(true, false) },
+  route53_dnssec: { "route53 GET /2013-04-01/hostedzone/Z1/dnssec": dnssec("NOT_SIGNING") },
+  route53_query_logging: { "route53 GET /2013-04-01/queryloggingconfig": xml("<ListQueryLoggingConfigsResponse><QueryLoggingConfigs/></ListQueryLoggingConfigsResponse>") },
+  route53_domain_lock: { "route53domains ListDomains": domains({ DomainName: "example.com", AutoRenew: true, TransferLock: false }) },
+  route53_domain_renewal: { "route53domains ListDomains": domains({ DomainName: "example.com", AutoRenew: false, TransferLock: true }) },
+  cfn_termination_protection: { "cloudformation DescribeStacks": stack(false, "IN_SYNC", inDays(-1)) },
+  cfn_no_drift: { "cloudformation DescribeStacks": stack(true, "DRIFTED", inDays(-1)) },
+  workspaces_encrypted: { "workspaces DescribeWorkspaces": workspace(true, false) },
+  workspaces_ip_restricted: { "workspaces DescribeWorkspaceDirectories": wsDirectory({ ipGroupIds: [] }) },
+  workspaces_second_factor: { "ds DescribeDirectories": json({ DirectoryDescriptions: [{ DirectoryId: "d-1" }] }) },
+  workspaces_maintenance: { "workspaces DescribeWorkspaceDirectories": wsDirectory({ WorkspaceCreationProperties: { EnableMaintenanceMode: false } }) },
+  rds_deletion_protection: { "rds DescribeDBInstances": rdsXml(true, false, 7, RDS_GOOD.replace("<DeletionProtection>true", "<DeletionProtection>false")) },
+  rds_minor_upgrades: { "rds DescribeDBInstances": rdsXml(true, false, 7, RDS_GOOD.replace("<AutoMinorVersionUpgrade>true", "<AutoMinorVersionUpgrade>false")) },
+  rds_password_managed: { "rds DescribeDBInstances": rdsXml(true, false, 7, RDS_GOOD.replace("<IAMDatabaseAuthenticationEnabled>true", "<IAMDatabaseAuthenticationEnabled>false")) },
+  rds_tls_required: { "rds DescribeDBParameters": parameter("require_secure_transport") },
+  rds_multi_az: { "rds DescribeDBInstances": rdsXml(true, false, 7, RDS_GOOD.replace("<MultiAZ>true", "<MultiAZ>false")) },
+  alarm_root_use: { "monitoring DescribeAlarms": alarms(["IamChanges", "SigninFailures"]) },
+  alarm_iam_changes: { "monitoring DescribeAlarms": alarms(undefined, { enabled: false }) },
+  alarm_signin_failures: { "sns GetTopicAttributes": topic(0) },
+  prod_own_account: { "tagging GetResources": tagged({ "arn:aws:rds:us-east-1:1:db:a": "production", "arn:aws:rds:us-east-1:1:db:b": "staging" }) },
+  prod_snapshots_stay: { "rds DescribeDBSnapshotAttributes": restorableBy("all") },
 };
 
 test("every check the AWS source declares has a pass and a fail case here", () => {
@@ -93,7 +132,7 @@ test("AccessDenied on every call gives skipped, never pass", async () => {
     async send(req) {
       if (req.action === "GetCallerIdentity") return strong()["sts GetCallerIdentity"] as HttpReply;
       if (req.service === "ec2") return ec2Err(403, "UnauthorizedOperation");
-      if (["iam", "rds", "sts"].includes(req.service)) return xmlErr(403, "AccessDenied", "User is not authorized");
+      if (["iam", "rds", "sts", "elasticloadbalancing", "cloudformation", "route53"].includes(req.service)) return xmlErr(403, "AccessDenied", "User is not authorized");
       if (req.service === "s3") return xml(`<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>`, 403);
       return jsonErr(403, "AccessDeniedException", "not authorized");
     },

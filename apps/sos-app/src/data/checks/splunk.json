@@ -1,0 +1,27 @@
+{
+ "source": "splunk",
+ "title": "Splunk (REST API on the management port, a token of a role with no write capability)",
+ "readScopes": [
+  "A token of a user whose role holds no write capability; on Splunk Cloud, port 8089 opened to the collector's address through the search-api allow list"
+ ],
+ "checks": [
+  {
+   "id": "splunk.admin_roles_limited",
+   "title": "No Splunk role beyond admin and sc_admin holds an administrator capability, unless named",
+   "scope": "Roles whose own or imported capabilities include admin_all_objects, edit_user, edit_roles or change_authentication, against --splunk-admin-role. Who holds each role is not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "splunk.indexes_receiving",
+   "title": "Every Splunk index that holds events, or is named, received an event in the last --splunk-quiet-hours hours",
+   "scope": "maxTime of each non-internal index holding events, or of each index named with --splunk-index. Not offered on Splunk Cloud's port 8089 in every stack: then skipped.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "splunk.index_retention",
+   "title": "Every Splunk index that holds events, or is named, keeps events at least --splunk-retention-days days",
+   "scope": "frozenTimePeriodInSecs of each index judged (Splunk Enterprise). On Splunk Cloud, searchable retention sits in the Admin Config Service, which needs indexes_edit: then skipped.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

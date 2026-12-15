@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { azure } from "../src/sources/azure.ts";
 import { API, ARM, fetchAzure, tokenFromEnv, type AzureTransport } from "../src/sources/azure/api.ts";
-import { adminPortsIn, openAdminRules } from "../src/sources/azure/checks.ts";
+import { adminPortsIn, openAdminRules, rdpProperties } from "../src/sources/azure/checks.ts";
 import type { HttpReply } from "../src/sources/shared-cloud.ts";
 import type { OptionValue, Result } from "../src/types.ts";
-import { NOW, SUB, S, RG, json, list, armErr, rule, resources, VM, patchView, goodPatch, strong, fake, type Route } from "./fixtures/cloud/azure.ts";
+import { AVD_POOL, NOW, SUB, S, RG, json, list, armErr, rule, resources, VM, patchView, goodPatch, strong, fake, type Route } from "./fixtures/cloud/azure.ts";
 
 async function run(t: AzureTransport | null, opts: Record<string, OptionValue> = {}, env: NodeJS.ProcessEnv = {}): Promise<Result[]> {
   return azure.run({ opts, env, clients: { azure: t }, now: NOW, warn: () => {} });
@@ -35,6 +35,8 @@ const FAILS: Record<string, Record<string, Route>> = {
   backup_jobs_succeeded: { [`${RG}/providers/Microsoft.RecoveryServices/vaults/rsv/backupJobs`]: list([{ name: "j1", properties: { operation: "Backup", status: "Failed", entityFriendlyName: "vm1", startTime: "2026-10-14T01:00:00Z" } }]) },
   restore_tested: { [`${RG}/providers/Microsoft.RecoveryServices/vaults/rsv/backupJobs`]: list([{ name: "j2", properties: { operation: "Backup", status: "Completed", entityFriendlyName: "vm1", startTime: "2026-10-14T01:00:00Z" } }]) },
   log_analytics_retention: { [`${S}/providers/Microsoft.OperationalInsights/workspaces`]: list([{ id: `${RG}/x/law`, name: "law", properties: { retentionInDays: 30 } }]) },
+  avd_redirection_restricted: { [`${S}/providers/Microsoft.DesktopVirtualization/hostPools`]: list([{ id: AVD_POOL, name: "pool1", properties: { customRdpProperty: "redirectclipboard:i:1;drivestoredirect:s:;" } }]) },
+  avd_diagnostics_on: { [`${AVD_POOL}/providers/Microsoft.Insights/diagnosticSettings`]: list([{ name: "some", properties: { workspaceId: "x", logs: [{ category: "Connection", enabled: true }, { category: "Error", enabled: true }] } }]) },
 };
 
 test("every check the source declares has a pass and a fail case here", () => {
@@ -229,4 +231,24 @@ test("vm_patches_current: no assessment fails, a stale one fails, a stopped VM i
   assert.equal(stale[0].result, "fail");
   const stopped = of(await run(fake({ [`${VM}/instanceView`]: patchView(goodPatch, "PowerState/deallocated") })), "vm_patches_current");
   assert.equal(stopped[0].result, "skipped");
+});
+
+test("azure.avd_redirection_restricted: a property left out fails (Microsoft documents both defaults); a pool named on purpose passes; no pool is skipped", async () => {
+  const pool = (rdp: string | null) => ({ [`${S}/providers/Microsoft.DesktopVirtualization/hostPools`]: list([{ id: AVD_POOL, name: "pool1", properties: { customRdpProperty: rdp } }]) });
+  const r = (rs: Result[]) => of(rs, "avd_redirection_restricted")[0];
+  assert.equal(r(await run(fake(pool(null)), { "azure-subscription": SUB })).result, "fail");
+  assert.match(r(await run(fake(pool("redirectclipboard:i:0")), { "azure-subscription": SUB })).detail, /drives not set/);
+  assert.equal(r(await run(fake(pool("redirectclipboard:i:0;drivestoredirect:s:;usbdevicestoredirect:s:*")), { "azure-subscription": SUB })).result, "fail");
+  assert.equal(r(await run(fake(pool("redirectclipboard:i:1")), { "azure-subscription": SUB, "azure-avd-redirection-allowed": "POOL1" })).result, "pass");
+  const none = await run(fake({ [`${S}/providers/Microsoft.DesktopVirtualization/hostPools`]: list([]) }), { "azure-subscription": SUB });
+  assert.ok(of(none, "avd_redirection_restricted").concat(of(none, "avd_diagnostics_on")).every((x) => x.result === "skipped" && /no Azure Virtual Desktop host pool/.test(x.detail)));
+});
+
+test("azure.avd_redirection_restricted: a USB list is read whole, so an exclusion followed by * is still open", async () => {
+  const pool = (rdp: string) => ({ [`${S}/providers/Microsoft.DesktopVirtualization/hostPools`]: list([{ id: AVD_POOL, name: "pool1", properties: { customRdpProperty: rdp } }]) });
+  const r = async (rdp: string) => of(await run(fake(pool(rdp)), { "azure-subscription": SUB }), "avd_redirection_restricted")[0].result;
+  assert.equal(await r("redirectclipboard:i:0;drivestoredirect:s:;usbdevicestoredirect:s:-{0a1b};*"), "fail");
+  assert.equal(await r("redirectclipboard:i:0;drivestoredirect:s:;usbdevicestoredirect:s:-{0a1b}"), "pass");
+  assert.equal(await r("drivestoredirect:s:C:;E:;redirectclipboard:i:0"), "fail");
+  assert.equal(rdpProperties("drivestoredirect:s:C:;E:;redirectclipboard:i:0").get("drivestoredirect"), "C:;E:");
 });

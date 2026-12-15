@@ -10,6 +10,7 @@ export const reply = (status: number, body: unknown, headers: Record<string, str
 export const OPTS: Record<string, OptionValue> = {
   "jira-change-jql": "project = CHG",
   "jira-approval-field": "customfield_10050",
+  "jira-access-request-jql": "project = ACR",
   "jira-incident-jql": "project = INC",
   "jira-security-jql": "labels = security",
   "jira-dr-test-jql": "project = OPS AND labels = DRTEST",
@@ -23,7 +24,10 @@ export const OPTS: Record<string, OptionValue> = {
 };
 
 /** The JQL keyword each fixture list answers to, most specific first. */
-export const ROUTES = ["DRTEST", "LOGREV", "ACCREV", "ROADMAP", "RTORPO", "DELREQ", "LOGACC", "AVAIL", "CHG", "INC", "security"] as const;
+export const ROUTES = ["DRTEST", "LOGREV", "ACCREV", "ROADMAP", "RTORPO", "DELREQ", "LOGACC", "AVAIL", "CHG", "ACR", "INC", "security"] as const;
+
+/** From the PermissionSchemes example in Atlassian's OpenAPI (read 2026-12-14). */
+export const SCHEMES = [{ id: 10000, name: "never sent", permissions: [{ id: 10, holder: { type: "applicationRole" }, permission: "BROWSE_PROJECTS" }, { id: 11, holder: { type: "group", parameter: "jira-admins" }, permission: "ADMINISTER_PROJECTS" }] }];
 
 export type Issues = { key: string; fields: Record<string, unknown> }[];
 export interface Fixture { changes: Issues; incidents: Issues; security: Issues; [kw: string]: Issues }
@@ -33,6 +37,7 @@ export const strong = (): Fixture => ({
   changes: [{ key: "CHG-1", fields: { created: ago(48), customfield_10050: { accountId: "abc" } } }, { key: "CHG-2", fields: { created: ago(24), customfield_10050: "approved" } }],
   incidents: [{ key: "INC-1", fields: { created: ago(200), resolutiondate: ago(190), issuelinks: [pir("PIR-1")] } }, { key: "INC-2", fields: { created: ago(10), resolutiondate: null } }],
   security: [],
+  ACR: [{ key: "ACR-1", fields: { created: ago(72), customfield_10050: "approved", issuetype: { name: "Access request" }, status: { name: "Done" }, resolutiondate: ago(70) } }],
   DRTEST: [review("OPS-10", 24 * 200)],
   LOGREV: Array.from({ length: 13 }, (_, k) => review(`OPS-${100 + k}`, 24 * (3 + 7 * k))),
   ACCREV: [review("OPS-20", 24 * 30)],
@@ -50,6 +55,7 @@ export function fakeJira(f: Fixture, calls: string[] = [], over?: (path: string)
       calls.push(p);
       const o = over?.(p);
       if (o) return o;
+      if (p.startsWith("/rest/api/3/permissionscheme")) return reply(200, { permissionSchemes: SCHEMES });
       const jql = new URL(`https://x${p}`).searchParams.get("jql") ?? "";
       const kw = ROUTES.find((k) => jql.includes(k)) ?? "security";
       let issues = kw === "CHG" ? f.changes : kw === "INC" ? f.incidents : kw === "security" ? f.security : f[kw] ?? [];

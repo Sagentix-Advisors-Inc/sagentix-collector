@@ -1,0 +1,75 @@
+{
+ "source": "jenkins",
+ "title": "Jenkins (JSON remote access API, a read-only user's API token)",
+ "readScopes": [
+  "Overall/Read and Job/Read; Overall/SystemRead (the Extended Read Permission plugin turns it on) for the plugin list"
+ ],
+ "checks": [
+  {
+   "id": "jenkins.security_enabled",
+   "title": "Jenkins security is on",
+   "scope": "useSecurity on the controller. It is false only when there is neither a sign-in nor an authorization rule: which realm and strategy are in force is not shown by the JSON API.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.no_anonymous_access",
+   "title": "Jenkins refuses people who are not signed in",
+   "scope": "The answer of the controller's first page without credentials, from where the collector runs. A page served by a proxy in front of Jenkins is skipped.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.signup_closed",
+   "title": "Nobody can make their own Jenkins account",
+   "scope": "Whether the controller serves its sign-up page to someone who is not signed in.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.csrf_protection",
+   "title": "Jenkins protects its forms against cross-site request forgery",
+   "scope": "useCrumbs on the controller.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.https_only",
+   "title": "Jenkins is reached over HTTPS",
+   "scope": "The address the collector uses and the Jenkins URL set on the controller. The certificate and TLS version are not judged here.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.builtin_node_no_executors",
+   "title": "No build runs on the Jenkins controller itself",
+   "scope": "The number of executors of the built-in node. Agents are counted, not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.agent_controller_security",
+   "title": "Jenkins agents cannot read the controller's files",
+   "scope": "The controller's version: since 2.326 this protection cannot be turned off. On 2.325 and earlier it is normally on, but an administrator can turn it off. The collector cannot see which, so the version fails.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.core_no_known_vulnerabilities",
+   "title": "The Jenkins version in use has no published security warning",
+   "scope": "The controller's version against the security warnings in Jenkins' own update centre. A weakness without a warning there is not seen.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "jenkins.plugins_no_known_vulnerabilities",
+   "title": "No active Jenkins plugin has a published security warning",
+   "scope": "Every active plugin and its version against the security warnings in Jenkins' own update centre. Updates pending are counted in the detail, never failed. It needs Overall/SystemRead.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "jenkins.audit_plugin_active",
+   "title": "A Jenkins plugin that records who did what is active",
+   "scope": "Whether the Audit Trail or Audit Log plugin is installed and active. It records who acted and when, not what changed in the job. Where it writes, and for how long that is kept, is not shown. It needs Overall/SystemRead.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "jenkins.deployments_attributable",
+   "title": "Every production deployment in Jenkins records how it was started",
+   "scope": "Finished builds of the jobs named with --jenkins-deploy-job in the last --jenkins-lookback-days: each names a person, another job or a trigger as its cause. A remote call with the job's shared token records only an address, so it fails. Builds Jenkins has deleted are not seen; a gap in the build numbers shows it, and the list then cannot be sampled. Whether the person was allowed to deploy is not judged. The result carries the list of the last --jenkins-population-days for an auditor's sample.",
+   "evidenceType": "Audit Record"
+  }
+ ]
+}

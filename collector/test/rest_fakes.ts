@@ -43,15 +43,20 @@ export interface Contract {
   fails: Record<string, Routes>;
   opts?: Record<string, OptionValue>;
   env?: Record<string, string>;
+  /** Other clients the source reads with, made from the same fake (via()), so one set of routes answers them all. */
+  extra?: (api: RestApi) => Record<string, RestApi>;
   /** A route to answer 429 once, and the check whose result must still pass. */
   rateLimited: { path: string; check: string };
 }
+
+/** A client whose every path is asked of `api` under a prefix: "anonymous:/signup" is a route like any other. */
+export const via = (api: RestApi, prefix: string): RestApi => ({ get: (url) => api.get(`${prefix}${url}`) });
 
 export async function runWith(c: Contract, api: RestApi | null, extra: { opts?: Record<string, OptionValue>; env?: Record<string, string>; waits?: number[] } = {}): Promise<Result[]> {
   const waits = extra.waits ?? [];
   return c.source.run({
     opts: { ...(c.opts ?? {}), ...(extra.opts ?? {}) }, env: { ...(c.env ?? {}), ...(extra.env ?? {}) },
-    clients: { [c.clientKey]: api, sleep: async (ms: number) => { waits.push(ms); } },
+    clients: { [c.clientKey]: api, ...(api && c.extra ? c.extra(api) : {}), sleep: async (ms: number) => { waits.push(ms); } },
     now: NOW, warn: () => {},
   });
 }

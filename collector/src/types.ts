@@ -9,6 +9,10 @@ import type { OpaRunner } from "./sources/cloudflare/opa.ts";
 
 export type Outcome = "pass" | "fail" | "skipped";
 
+/** Where a system runs, as the client names it at setup (the aws source, 2026-12-14). */
+export const ENVIRONMENTS = ["production", "staging", "test", "other"] as const;
+export type Environment = (typeof ENVIRONMENTS)[number];
+
 export interface Result {
   /** A check id from the catalogue (apps/sos-app/src/data/checks/<source>.json), e.g. "cloudflare.dnssec". */
   check: string;
@@ -27,10 +31,24 @@ export interface Result {
   pagesRead?: number;
   complete?: boolean;
   apiError?: { status: number; message: string };
+  /** The environment the resource belongs to, when the client named one. sos-app shows it beside the result. */
+  environment?: Environment;
+  /** The full list of records the check judges over a period, for an auditor's sample (src/population.ts). */
+  population?: Population;
+}
+
+/** A list an auditor samples from: one line per record, complete only when the source read every one. */
+export interface Population {
+  kind: "changes" | "incidents" | "access-requests" | "maintenances" | "deployments" | "pull-requests";
+  /** The first and last day covered (YYYY-MM-DD). */
+  from: string;
+  to: string;
+  items: string[];
+  complete: boolean;
 }
 
 /** The provenance fields of a Result. */
-export type Read = Pick<Result, "method" | "observedAt" | "expected" | "observed" | "itemsRead" | "pagesRead" | "complete" | "apiError">;
+export type Read = Pick<Result, "method" | "observedAt" | "expected" | "observed" | "itemsRead" | "pagesRead" | "complete" | "apiError" | "environment">;
 
 /** Injectable clients. A source uses the one given here, or builds its own from the environment. */
 export interface Clients {

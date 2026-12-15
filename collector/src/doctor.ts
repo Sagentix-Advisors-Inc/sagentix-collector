@@ -14,7 +14,7 @@ import type { OptionValue, SourceContext } from "./types.ts";
 import { codeForStatus, setPermissionLookup, type Code } from "./diagnostics.ts";
 import { templatePath } from "./report.ts";
 import { remedyFor } from "./remedy.ts";
-import { isObj, realSleep, why, withRetry, type HttpResponse, type RestApi, type Sleep } from "./sources/readonly_http.ts";
+import { fetchRest, isObj, realSleep, why, withRetry, type HttpResponse, type RestApi, type Sleep } from "./sources/readonly_http.ts";
 import { oktaFromEnv, OKTA_ENV } from "./sources/okta.ts";
 import { entraFromEnv, ENTRA_ENV } from "./sources/entra.ts";
 import { jumpcloudFromEnv, JUMPCLOUD_ENV } from "./sources/jumpcloud.ts";
@@ -39,6 +39,17 @@ import { endpointCentralFromEnv, EC_ENV, SCAN_PATH } from "./sources/endpoint_ce
 import { bamboohrFromEnv, BAMBOOHR_ENV, employeesPath } from "./sources/bamboohr.ts";
 import { ripplingFromEnv, RIPPLING_ENV } from "./sources/rippling.ts";
 import { gitlabFromEnv, GITLAB_ENV } from "./sources/gitlab.ts";
+import { bitbucketFromEnv, BITBUCKET_ENV, ownersPath, reposPath as bitbucketRepos } from "./sources/bitbucket.ts";
+import { COMPUTERS, jenkinsFromEnv, JENKINS_ENV, PLUGINS as JENKINS_PLUGINS, ROOT as JENKINS_ROOT } from "./sources/jenkins.ts";
+import { atlassianFromEnv, ATLASSIAN_ENV, eventsPath, keysPath, tokensPath, usersV1, usersV2 } from "./sources/atlassian.ts";
+import { confluenceFromEnv, CONFLUENCE_ENV, V1 as CONFLUENCE_V1, V2 as CONFLUENCE_V2 } from "./sources/confluence.ts";
+import { INCIDENTS, MAINTENANCES, statuspageUrl } from "./sources/statuspage.ts";
+import { ADMINS as ZD_ADMINS, CLIENTS as ZD_CLIENTS, SECURITY as ZD_SECURITY, SETTINGS as ZD_SETTINGS, ZENDESK_ENV, ZENDESK_SCOPE, zendeskFromEnv } from "./sources/zendesk.ts";
+import { HUBSPOT_ENV, LOGINS as HS_LOGINS, USERS as HS_USERS, hubspotFromEnv } from "./sources/hubspot.ts";
+import { DUO_ENV, duoFromEnv } from "./sources/duo.ts";
+import { SENTRY_ENV, membersPath as sentryMembers, orgPath as sentryOrg, projectsPath as sentryProjects, sentryBase, sentryFromEnv } from "./sources/sentry.ts";
+import { INDEXES as SPLUNK_INDEXES, ROLES as SPLUNK_ROLES, SPLUNK_ENV, splunkFromEnv, splunkUrl } from "./sources/splunk.ts";
+import { SLACK_ENV, channelsPath as slackChannels, slackFromEnv, usersPath as slackUsers } from "./sources/slack.ts";
 import { employeesPath as gustoEmployeesPath, gustoFromEnv, GUSTO_ENV } from "./sources/gusto.ts";
 import { fetchCloudflareApi, TOKEN_ENV as CF_TOKEN_ENV, type CloudflareApi } from "./sources/cloudflare/api.ts";
 import { Aws, callerAccount, envCredentials, fetchAwsTransport, queryReq, awsWhy, type AwsTransport } from "./sources/aws/api.ts";
@@ -55,6 +66,7 @@ export interface Check { what: string; verdict: Verdict; detail: string; fix?: s
   remedy?: string }
 export type Probe = (ctx: SourceContext) => Promise<Check[]>;
 
+const isObjDoctor = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const one = (v: OptionValue): string | undefined => (typeof v === "string" ? v : Array.isArray(v) ? v[0] : undefined);
 const many = (v: OptionValue): string[] => (Array.isArray(v) ? v : typeof v === "string" ? [v] : []).flatMap((s) => s.split(",")).map((s) => s.trim()).filter(Boolean);
 const sleepOf = (ctx: SourceContext) => (ctx.clients.sleep as Sleep | undefined) ?? realSleep;
@@ -263,6 +275,55 @@ export const PROBES: Record<string, Probe> = {
       return [[`/groups/${g}?with_projects=false`, "the token scope read_api, from a member of the group"],
         [`/groups/${g}/projects?include_subgroups=true&archived=false&per_page=1`, "the token scope read_api, from a member of the group"]];
     } }),
+  bitbucket: rest({ key: "bitbucket", creds: `${BITBUCKET_ENV.email} and ${BITBUCKET_ENV.token} (a user API token with read scopes only)`, build: (c) => bitbucketFromEnv(c.env),
+    calls: (c) => {
+      const ws = one(c.opts["bitbucket-workspace"]);
+      if (!ws) return [["/user", "a working token (give --bitbucket-workspace to check the workspace's permissions)"]];
+      return [[ownersPath(ws), "the token scope read:workspace:bitbucket"], [bitbucketRepos(ws).replace("pagelen=100", "pagelen=1"), "the token scope read:repository:bitbucket (pull requests also need read:pullrequest:bitbucket)"]];
+    } }),
+  jenkins: rest({ key: "jenkins", creds: `${JENKINS_ENV.url}, ${JENKINS_ENV.user} and ${JENKINS_ENV.token} (a user with read permissions only)`, build: (c) => jenkinsFromEnv(c.env),
+    calls: (c) => [[JENKINS_ROOT, "Overall/Read"], [COMPUTERS, "Overall/Read"], [JENKINS_PLUGINS, "Overall/SystemRead (the Extended Read Permission plugin turns it on)"],
+      ...many(c.opts["jenkins-deploy-job"]).slice(0, 1).map((j) => [`${j.split("/").filter(Boolean).map((p) => `/job/${encodeURIComponent(p)}`).join("")}/api/json?tree=fullName`, "Job/Read on the job"] as [string, string])] }),
+  confluence: rest({ key: "confluence", creds: `${CONFLUENCE_ENV.base}, ${CONFLUENCE_ENV.email} and ${CONFLUENCE_ENV.token}`, build: (c) => confluenceFromEnv(c.env),
+    calls: () => [[`${CONFLUENCE_V2}/spaces?status=current&limit=1`, "the token scope read:space:confluence"], [`${CONFLUENCE_V2}/space-role-mode`, "the token scope read:configuration:confluence"],
+      [`${CONFLUENCE_V2}/space-roles?limit=1`, "the token scope read:space.permission:confluence"], [`${CONFLUENCE_V1}/group?accessType=admin&start=0&limit=1`, "the token scopes read:group:confluence and read:user:confluence"]] }),
+  atlassian: rest({ key: "atlassian", creds: `${ATLASSIAN_ENV.key} (an organization API key with read scopes)`, build: (c) => atlassianFromEnv(c.env),
+    calls: (c) => {
+      const org = one(c.opts["atlassian-org"]);
+      if (!org) return [["/admin/v1/orgs", "a working key (give --atlassian-org to check the organization's permissions)"]];
+      return [[`${usersV2(org)}?limit=1`, "the key scope read:directories:admin"], [usersV1(org), "the key scope read:accounts:admin"],
+        // No domain-list line: it answered 404 on a new organization whose key held read:domains:admin (2026-12-14),
+        // a FAIL that no permission fixes; domain_verified explains it in the results instead.
+        [`${tokensPath(org)}?pageSize=1`, "the key scope read:tokens:admin"], [`${keysPath(org)}?pageSize=5`, "the key scope read:keys:admin"], [`${eventsPath(org)}?limit=1`, "the key scope read:events:admin"]];
+    } }),
+  // Business SaaS, the second factor and the SIEM (2026-12-14, soc2-iso-full P08).
+  zendesk: rest({ key: "zendesk", creds: `${ZENDESK_ENV.client} and ${ZENDESK_ENV.secret} (an admin's OAuth client allowed only "${ZENDESK_SCOPE}")`,
+    build: (c) => { const sub = one(c.opts["zendesk-subdomain"]); return sub ? zendeskFromEnv(c.env, sub.toLowerCase()) : "--zendesk-subdomain is not given"; },
+    calls: () => [[ZD_SECURITY, "the scope security:read, on an admin's client"], [ZD_SETTINGS, "the scope account_settings:read"],
+      [ZD_ADMINS.replace("100", "1"), "the scope users:read"], [ZD_CLIENTS.replace("100", "1"), "the scope read, on an admin's client"]] }),
+  hubspot: rest({ key: "hubspot", creds: `${HUBSPOT_ENV.key} (a service key with settings.users.read and account-info.security.read)`, build: (c) => hubspotFromEnv(c.env),
+    calls: () => [[HS_USERS.replace("100", "1"), "the scope settings.users.read"], [HS_LOGINS.replace("100", "1"), "the scope account-info.security.read"]] }),
+  duo: rest({ key: "duo", creds: `${DUO_ENV.ikey}, ${DUO_ENV.skey} and ${DUO_ENV.host} (an Admin API application with read permissions only)`, build: (c) => duoFromEnv(c.env),
+    calls: () => [["/admin/v2/policies?limit=1&offset=0", "the permission Grant resource - Read (and the v5 signature)"], ["/admin/v1/users?limit=1&offset=0", "the permission Grant resource - Read"],
+      ["/admin/v1/admins?limit=1&offset=0", "the permission Grant administrators - Read"]] }),
+  sentry: rest({ key: "sentry", creds: `${SENTRY_ENV.token} (a service account token with org:read, member:read and project:read)`,
+    build: (c) => { const base = sentryBase(c.opts["sentry-url"]); return base ? sentryFromEnv(c.env, base) : "--sentry-url is not given as an https address"; },
+    calls: (c) => {
+      const org = one(c.opts["sentry-org"]);
+      if (!org) return [["/api/0/organizations/", "a working token (give --sentry-org to check the organization's permissions)"]];
+      return [[sentryOrg(org), "the scope org:read"], [sentryMembers(org), "the scope member:read"], [sentryProjects(org), "the scope org:read (project:read alone does not list projects)"]];
+    } }),
+  splunk: rest({ key: "splunk", creds: `${SPLUNK_ENV.token} (a token of a user whose role holds no write capability)`,
+    build: (c) => { const base = splunkUrl(c.opts["splunk-url"]); return base ? splunkFromEnv(c.env, base) : "--splunk-url is not given as an https address"; },
+    calls: () => [[SPLUNK_ROLES, "port 8089 open to this address (Splunk Cloud: the search-api allow list) and a valid token"], [SPLUNK_INDEXES, "the index list (Splunk Cloud may not offer it on port 8089)"]] }),
+  // Slack answers a refusal with 200 and ok false: the probe turns it into the 403 it means.
+  slack: rest({ key: "slack", creds: `${SLACK_ENV.token} (a workspace admin's user token with users:read, users:read.email, channels:read and groups:read)`,
+    build: (c) => { const a = slackFromEnv(c.env); return typeof a === "string" ? a : { get: async (u) => { const r = await a.get(u); return isObjDoctor(r.body) && r.body.ok === false ? { ...r, status: 403, body: { message: String(r.body.error) } } : r; } }; },
+    calls: () => [[slackUsers.replace("200", "1"), "the scopes users:read and users:read.email"], [slackChannels.replace("200", "1"), "the scopes channels:read and groups:read"]] }),
+  statuspage: rest({ key: "statuspage", creds: "--statuspage-url (no key: the page's public API)", build: (c) => {
+    const base = statuspageUrl(c.opts["statuspage-url"]);
+    return base ? fetchRest({ base, headers: async () => ({}) }) : "--statuspage-url is not given as an https address";
+  }, calls: () => [[INCIDENTS, "a public status page"], [MAINTENANCES, "a public status page"]] }),
   vercel: rest({ key: "vercel", creds: VERCEL_TOKEN_ENV, build: (c) => vercelFromEnv(c.env),
     calls: (c) => {
       const team = one(c.opts["vercel-team"]);
@@ -401,7 +462,8 @@ export const PROBES: Record<string, Probe> = {
     }
     const out: Check[] = [credsCheck(true, creds)];
     const jql = Object.entries(ctx.opts).find(([k, v]) => k.startsWith("jira-") && k.endsWith("-jql") && typeof v === "string")?.[1] as string | undefined;
-    const path = `/rest/api/3/search/jql?jql=${encodeURIComponent(jql ?? "order by created DESC")}&maxResults=1&fields=key`;
+    // Jira's enhanced search refuses a query with no restriction (HTTP 400), so the default names a period (seen live, 2026-12-14).
+    const path = `/rest/api/3/search/jql?jql=${encodeURIComponent(jql ?? "created >= -30d order by created DESC")}&maxResults=1&fields=key`;
     const r = await t.get(path);
     out.push(judge("Browse projects", "GET /rest/api/3/search/jql", { status: r.status, message: `HTTP ${r.status}` }, creds, "the project permission Browse projects on the projects the JQL names"));
     return out;

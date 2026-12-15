@@ -45,7 +45,7 @@ fi
 # The collector files the mirror carries, relative to collector/. Everything else under collector/ stays private:
 # docs/ (coverage analyses naming the control each check evidences, 2026-10-26) and the opa-policies link to the
 # OPA policies (2026-10-17), among anything added later.
-ALLOW=(src test runner scripts security/accepted-findings.json .gitignore package.json package-lock.json
+ALLOW=(src test runner scripts deploy security/accepted-findings.json .gitignore package.json package-lock.json
   collector.config.schema.json LICENSE NOTICE THIRD_PARTY_NOTICES.md)
 for f in "$src"/collector/tsconfig*.json; do ALLOW+=("$(basename "$f")"); done
 # Generated: Markdown without the mapping columns and paragraphs (public-docs.mjs).

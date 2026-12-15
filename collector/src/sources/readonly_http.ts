@@ -173,7 +173,8 @@ export function why(r: HttpResponse): string {
     if (isObj(e)) msg = String(e.message ?? e.code ?? "");
     else if (typeof e === "string") msg = `${e}${typeof b.error_description === "string" ? `: ${b.error_description}` : ""}`;
     else msg = String(b.errorSummary ?? b.message ?? "");
-  } else if (typeof b === "string") msg = b;
+  // A web page is not a reason, and it can carry a session's own values (Jenkins puts a request crumb in its 403 page).
+  } else if (typeof b === "string") msg = /^\s*<(!doctype|html|\?xml)/i.test(b) ? "a web page, not an API answer" : b;
   msg = msg.replace(/\s+/g, " ").trim().slice(0, 300);
   const hint = r.status === 401 || r.status === 403
     ? " (the credential may lack the read permission for this call, or the feature is not licensed)"
@@ -240,7 +241,8 @@ export function redact(results: Result[], secrets: (string | undefined)[]): Resu
   // Every text a result carries: an API's error message (apiError, format 3) can echo a credential as easily as a detail.
   return results.map((r) => ({ ...r, resource: clean(r.resource), detail: clean(r.detail),
     ...(r.expected !== undefined ? { expected: clean(r.expected) } : {}), ...(r.observed !== undefined ? { observed: clean(r.observed) } : {}),
-    ...(r.apiError ? { apiError: { status: r.apiError.status, message: clean(r.apiError.message) } } : {}) }));
+    ...(r.apiError ? { apiError: { status: r.apiError.status, message: clean(r.apiError.message) } } : {}),
+    ...(r.population ? { population: { ...r.population, items: r.population.items.map(clean) } } : {}) }));
 }
 
 /** Up to `n` identifiers, for a failing detail. */

@@ -35,6 +35,17 @@ test("resend: follows after= pages; options change the windows", async () => {
   assert.equal(of(rs, "resend.api_keys_rotated")[0].result, "fail");
 });
 
+test("resend: a key made inside the inactivity window and not used yet is new, not idle (P09 review, 2026-12-15)", async () => {
+  const routes: Routes = { ...strong(), "/api-keys": list([{ id: "fresh", created_at: ago(2), last_used_at: null }, { id: "old", created_at: ago(400), last_used_at: null }]) };
+  const rs = await runWith(C, fakeRest(RESEND_BASE, routes));
+  const r = of(rs, "resend.api_keys_in_use")[0];
+  assert.equal(r.result, "fail");
+  assert.match(r.detail, /1 not used/);
+  assert.ok(r.detail.includes("old:never used") && !r.detail.includes("fresh"));
+  const only = await runWith(C, fakeRest(RESEND_BASE, { ...strong(), "/api-keys": list([{ id: "fresh", created_at: ago(2), last_used_at: null }]) }));
+  assert.equal(of(only, "resend.api_keys_in_use")[0].result, "pass");
+});
+
 test("resend: the real client sends GET with a Bearer key and a User-Agent, to api.resend.com only", async () => {
   const seen: { url: string; init: RequestInit }[] = [];
   const api = resendFromEnv({ RESEND_API_KEY: RE_KEY }, (async (url: string, init: RequestInit) => { seen.push({ url, init }); return new Response("{}", { status: 200 }); }) as unknown as typeof fetch);

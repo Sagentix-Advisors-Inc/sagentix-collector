@@ -28,6 +28,7 @@ export const resources = (types: string[]) => (url: string): HttpReply => {
   return json(200, list(types.filter((t) => t === want).map((t, i) => ({ id: `${RG}/providers/${t}/r${i}`, type: t }))));
 };
 export const VM = `${RG}/providers/Microsoft.Compute/virtualMachines/vm1`;
+export const AVD_POOL = `${RG}/providers/Microsoft.DesktopVirtualization/hostPools/pool1`;
 export const patchView = (summary: Record<string, unknown> | undefined, power = "PowerState/running") => ({
   statuses: [{ code: "ProvisioningState/succeeded" }, { code: power }],
   ...(summary ? { patchStatus: { availablePatchSummary: summary } } : {}),
@@ -38,6 +39,11 @@ export const goodPatch = { status: "Succeeded", criticalAndSecurityPatchCount: 0
 export function strong(): Record<string, Route> {
   return {
     "/subscriptions": list([{ subscriptionId: SUB, state: "Enabled" }]),
+    // Azure Virtual Desktop: shapes from Host Pools - List (2026-04-16) and Diagnostic Settings - List, read 2026-12-14;
+    // no test tenant, so from the documented schema.
+    [`${S}/providers/Microsoft.DesktopVirtualization/hostPools`]: list([{ id: AVD_POOL, name: "pool1", properties: { hostPoolType: "Pooled",
+      customRdpProperty: "drivestoredirect:s:;redirectclipboard:i:0;redirectprinters:i:1;usbdevicestoredirect:s:;", startVMOnConnect: true } }]),
+    [`${AVD_POOL}/providers/Microsoft.Insights/diagnosticSettings`]: list([{ name: "avd-law", properties: { workspaceId: `${RG}/providers/Microsoft.OperationalInsights/workspaces/law`, logs: [{ categoryGroup: "allLogs", enabled: true }] } }]),
     [`${S}/providers/Microsoft.Security/pricings`]: list([
       { name: "VirtualMachines", properties: { pricingTier: "Standard" } },
       { name: "KubernetesService", properties: { pricingTier: "Free", deprecated: true } },

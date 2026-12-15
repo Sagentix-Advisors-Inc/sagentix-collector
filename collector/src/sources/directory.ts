@@ -33,15 +33,29 @@
 //            suspended, state (STAGED, ACTIVATED, SUSPENDED). No field dates a suspension, and Directory Insights, which
 //            does, is POST only (https://docs.jumpcloud.com/api/insights/directory/1.0/index.html), so a JumpCloud answer
 //            is the state alone. https://docs.jumpcloud.com/api/1.0/index.html
+//   Atlassian GET /admin/v2/orgs/{org}/directories/-/users?searchTerm=<email>&limit=100        read:directories:admin
+//            "A search term to search the nickname and email fields", so an exact email is picked from the answer; status is
+//            active, suspended, not_invited, deactivated or for_deletion. No field dates the change. This GET stops working
+//            after 2027-06-30 (its replacement is a POST search). Read 2026-12-14.
+//            https://developer.atlassian.com/cloud/admin/organization/rest/api-group-users/
+//            Named beside the identity provider (--bamboohr-idp okta,atlassian), it shows whether a leaver still opens Jira
+//            or Confluence, which single sign-on alone does not prove: an API token outlives the sign-in.
+//   Slack    GET https://slack.com/api/users.lookupByEmail?email=<email>                     users:read.email
+//            "Find a user with an email address"; deleted marks a deactivated account; error users_not_found when none.
+//            No field dates the deactivation. Read 2026-12-14. https://docs.slack.dev/reference/methods/users.lookupByEmail
+//            (2026-12-14, soc2-iso-full P08): a workspace keeps its own accounts, so a leaver can keep Slack after the
+//            identity provider removed them unless single sign-on is required.
 
 import type { SourceContext } from "../types.ts";
+import { ATLASSIAN_ENV, atlassianFromEnv, cursorNext, usersV2 } from "./atlassian.ts";
 import { entraFromEnv } from "./entra.ts";
 import { googleFromEnv } from "./google_workspace.ts";
 import { jumpcloudFromEnv } from "./jumpcloud.ts";
 import { oktaFromEnv } from "./okta.ts";
-import { arr, enc, isObj, ok, realSleep, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep } from "./readonly_http.ts";
+import { SLACK_ENV, slackFromEnv } from "./slack.ts";
+import { arr, enc, getAll, isObj, ok, optStr, realSleep, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep } from "./readonly_http.ts";
 
-export const IDPS = ["okta", "entra", "google_workspace", "jumpcloud"] as const;
+export const IDPS = ["okta", "entra", "google_workspace", "jumpcloud", "atlassian", "slack"] as const;
 export type Idp = (typeof IDPS)[number];
 
 /** What the identity provider says about one email. `at` is when the account was disabled or deleted, when known. */
@@ -134,6 +148,41 @@ export function jumpcloudDirectory(api: RestApi): Directory {
   };
 }
 
+export function atlassianDirectory(api: RestApi, org: string): Directory {
+  return {
+    idp: "atlassian",
+    async lookup(email) {
+      // The search is loose (nickname too), and one email may stand on several accounts: every page is read, and access is
+      // gone only when none of them is active. A row whose email is hidden could be the person, so it is not "absent".
+      const path = usersV2(org);
+      const l = await getAll(api, `${path}?searchTerm=${enc(email)}&limit=100`, (b) => (isObj(b) && Array.isArray(b.data) ? b.data : undefined), cursorNext(path), 10);
+      if ("error" in l) return err(l.error, "Atlassian user search");
+      const want = email.trim().toLowerCase(), rows = l.items.filter(isObj), mail = (x: Obj) => str(x.email)?.trim().toLowerCase();
+      const mine = rows.filter((x) => mail(x) === want), active = mine.find((x) => x.status === "active");
+      if (active) return { state: "active", id: String(active.accountId ?? "?") };
+      if (l.truncated) return { state: "error", why: "Atlassian user search: more accounts match than were read" };
+      const untold = mine.filter((x) => !str(x.status)).length, hidden = rows.filter((x) => !mail(x)).length;
+      if (untold || hidden) return { state: "error", why: `Atlassian user search: ${untold ? "an account's status" : `the email of ${hidden} matching account(s)`} is not shown` };
+      if (!mine.length) return { state: "absent" };
+      return { state: "disabled", id: String(mine[0].accountId ?? "?"), how: `Atlassian status ${str(mine[0].status)}` };
+    },
+  };
+}
+
+export function slackDirectory(api: RestApi): Directory {
+  return {
+    idp: "slack",
+    async lookup(email) {
+      const r = await api.get(`/users.lookupByEmail?email=${enc(email)}`);
+      if (isObj(r.body) && r.body.ok === false && r.body.error === "users_not_found") return { state: "absent" };
+      if (!ok(r) || !isObj(r.body) || r.body.ok !== true || !isObj(r.body.user)) return err(r, "Slack user lookup");
+      const u = r.body.user, id = String(u.id ?? "?");
+      if (typeof u.deleted !== "boolean") return { state: "error", why: "Slack user lookup: whether the account is deactivated is not shown" };
+      return u.deleted ? { state: "disabled", id, how: "Slack account deactivated" } : { state: "active", id };
+    },
+  };
+}
+
 // One directory per identity provider for the whole run (2026-11-07): BambooHR and Rippling joined with the same provider
 // share it, and a leaver both name is looked up once. Keyed by the run's clients object, which every source of one run
 // shares (cli.ts) and each test builds afresh.
@@ -158,7 +207,7 @@ export function memoDirectory(d: Directory): Directory {
 
 /** The directory for an identity provider, built from the client a test injected or that provider's own variables; else why not. */
 export function directoryFor(idp: string, ctx: SourceContext): Directory | string {
-  const key = `${idp}\n${String(ctx.opts["jumpcloud-region"] ?? "")}\n${String(ctx.opts["jumpcloud-org-id"] ?? "")}`;
+  const key = `${idp}\n${String(ctx.opts["jumpcloud-region"] ?? "")}\n${String(ctx.opts["jumpcloud-org-id"] ?? "")}\n${String(ctx.opts["atlassian-org"] ?? "")}`;
   let byIdp = directories.get(ctx.clients);
   if (!byIdp) { byIdp = new Map(); directories.set(ctx.clients, byIdp); }
   let d = byIdp.get(key);
@@ -188,9 +237,16 @@ function buildDirectory(idp: string, ctx: SourceContext): Directory | string {
       api = pick("jumpcloud", () => jumpcloudFromEnv(ctx.env, { region: typeof o["jumpcloud-region"] === "string" ? o["jumpcloud-region"] : undefined,
         orgId: typeof o["jumpcloud-org-id"] === "string" ? o["jumpcloud-org-id"] : undefined }));
       return typeof api === "string" ? api : jumpcloudDirectory(api);
+    case "atlassian": {
+      const org = optStr(o["atlassian-org"]);
+      if (!org) return "--atlassian-org is not given";
+      api = pick("atlassian", () => atlassianFromEnv(ctx.env));
+      return typeof api === "string" ? api : atlassianDirectory(api, org);
+    }
+    case "slack": api = pick("slack", () => slackFromEnv(ctx.env)); return typeof api === "string" ? api : slackDirectory(api);
     default: return `unknown identity provider "${idp}"; one of ${IDPS.join(", ")}`;
   }
 }
 
 /** The secrets the identity providers' clients read, for scrubbing results. */
-export const IDP_SECRETS = (env: NodeJS.ProcessEnv) => [env.OKTA_API_TOKEN, env.OKTA_ACCESS_TOKEN, env.ENTRA_CLIENT_SECRET, env.JUMPCLOUD_API_KEY];
+export const IDP_SECRETS = (env: NodeJS.ProcessEnv) => [env.OKTA_API_TOKEN, env.OKTA_ACCESS_TOKEN, env.ENTRA_CLIENT_SECRET, env.JUMPCLOUD_API_KEY, env[ATLASSIAN_ENV.key], env[SLACK_ENV.token]];

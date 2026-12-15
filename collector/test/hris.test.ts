@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bamboohr, bamboohrFromEnv, employeesPath } from "../src/sources/bamboohr.ts";
+import { BASE_FIELDS, bamboohr, bamboohrFromEnv, employeePath, employeesPath } from "../src/sources/bamboohr.ts";
 import { customField, rippling, ripplingFromEnv, WORKERS } from "../src/sources/rippling.ts";
 import { entraDirectory, googleDirectory, jumpcloudDirectory, oktaDirectory } from "../src/sources/directory.ts";
 import { HRIS_CHECKS } from "../src/sources/hris_common.ts";
@@ -16,6 +16,36 @@ import { NOW } from "./helpers.ts";
 import { fakeRest, of, res } from "./rest_fakes.ts";
 import { ok, BHR, q, active, inactive, page, bambooRoutes, OKTA, oktaUsers, okta, csvDir, trainingCsv, BOPTS, RIP, workers, ripRoutes, ROPTS } from "./fixtures/local/hris.ts";
 
+/**
+ * BambooHR as its current reference reads (2026-12-15). list-employees answers its default fields plus the asked names
+ * that are on its EmployeeOptionalField list (reportsToId, never supervisorEId or a custom field), dropping any other
+ * name; get-employee answers id plus each asked field the record holds and the key's user may read. The shared rows
+ * also carry jobTitle (not on the list), so the title is read as jobTitleName here.
+ */
+const LIST_DEFAULT = ["employeeId", "status", "firstName", "lastName", "preferredName", "photoUrl", "jobTitleName", "_restrictedFields"];
+const LIST_OPTIONAL = new Set(["workEmail", "hireDate", "terminationDate", "reportsToId", "employeeNumber"]);
+type Row = Record<string, unknown>;
+function bamboo(over: { active?: Row[]; inactive?: Row[] } = {}, calls: string[] = []): RestApi {
+  const rows = (st: string | null) => ((st === "active" ? over.active ?? active() : over.inactive ?? inactive()) as Row[])
+    .map((r): Row => ({ ...r, jobTitleName: r.jobTitleName ?? r.jobTitle, reportsToId: r.reportsToId ?? null }));
+  return {
+    async get(url: string) {
+      calls.push(url);
+      const path = url.split("?")[0];
+      const asked = (q(url).get("fields") ?? "").split(",").filter(Boolean);
+      if (path === "/v1/employees") {
+        return page(rows(q(url).get("filter[status]")).map((r) =>
+          Object.fromEntries(Object.entries(r).filter(([k]) => LIST_DEFAULT.includes(k) || (LIST_OPTIONAL.has(k) && asked.includes(k))))));
+      }
+      const m = /^\/v1\/employees\/([^/]+)$/.exec(path);
+      const row = m ? [...rows("active"), ...rows("inactive")].find((r) => r.employeeId === decodeURIComponent(m[1])) : undefined;
+      if (!row) return res(404, { message: `no fake for ${url}` });
+      const hidden: unknown[] = Array.isArray(row._restrictedFields) ? row._restrictedFields : [];
+      return ok({ id: row.employeeId, ...Object.fromEntries(asked.filter((f) => f in row && !hidden.includes(f)).map((f) => [f, row[f]])) });
+    },
+  };
+}
+
 async function runBamboo(api: RestApi | null, o: { opts?: Record<string, OptionValue>; clients?: Record<string, unknown>; env?: Record<string, string> } = {}): Promise<Result[]> {
   return bamboohr.run({ opts: { ...BOPTS, ...(o.opts ?? {}) }, env: { BAMBOOHR_API_KEY: "bhr-key-0123456789", ...(o.env ?? {}) },
     clients: { bamboohr: api, okta: okta(), sleep: async () => {}, ...(o.clients ?? {}) }, now: NOW, warn: () => {} });
@@ -23,14 +53,47 @@ async function runBamboo(api: RestApi | null, o: { opts?: Record<string, OptionV
 
 test("bamboohr: reads active and inactive employees with only the fields it needs, one GET per status", async () => {
   const calls: string[] = [];
-  await runBamboo(fakeRest(BHR, bambooRoutes(), calls));
-  assert.deepEqual(calls.map((c) => q(c).get("filter[status]")), ["active", "inactive"]);
-  assert.equal(q(calls[0]).get("fields"), "workEmail,hireDate,terminationDate,supervisorEId,jobTitle,customCodeOfConduct,customBackground");
-  assert.equal(calls[0], employeesPath("active", ["workEmail", "hireDate", "terminationDate", "supervisorEId", "jobTitle", "customCodeOfConduct", "customBackground"]));
+  await runBamboo(bamboo({}, calls));
+  assert.deepEqual(calls.filter((c) => c.startsWith("/v1/employees?")).map((c) => q(c).get("filter[status]")), ["active", "inactive"]);
+  assert.equal(q(calls[0]).get("fields"), "workEmail,hireDate,terminationDate,reportsToId");
+  assert.equal(calls[0], employeesPath("active", BASE_FIELDS));
+});
+
+test("bamboohr.org_chart_complete: the manager is read as reportsToId, the only manager name list-employees takes", async () => {
+  const calls: string[] = [];
+  const rs = await runBamboo(bamboo({}, calls));
+  for (const c of calls.filter((u) => u.startsWith("/v1/employees?"))) {
+    assert.ok((q(c).get("fields") ?? "").split(",").includes("reportsToId"), c);
+    assert.ok(!/supervisorEId/.test(c), c);
+  }
+  // Before 2026-12-15 the list asked for supervisorEId, which BambooHR drops, so every manager read empty and this failed.
+  assert.equal(of(rs, "bamboohr.org_chart_complete")[0].result, "pass");
+});
+
+test("bamboohr: the named custom fields are read per hire of the period through get-employee, never from the list", async () => {
+  const calls: string[] = [];
+  const rs = await runBamboo(bamboo({}, calls));
+  const list = calls.filter((u) => u.startsWith("/v1/employees?"));
+  assert.ok(list.every((u) => !/custom/.test(u)), "list-employees ignores custom fields");
+  assert.deepEqual(calls.filter((u) => !u.startsWith("/v1/employees?")), [employeePath("2", ["customCodeOfConduct", "customBackground"])]);
+  assert.equal(of(rs, "bamboohr.hire_acknowledgement")[0].result, "pass");
+  assert.equal(of(rs, "bamboohr.hire_background_check")[0].result, "pass");
+  // A name BambooHR does not know is dropped from the answer: the check is skipped and names the field, no hire fails.
+  const odd = await runBamboo(bamboo(), { opts: { "bamboohr-ack-field": "customHandbook" } });
+  assert.deepEqual(of(odd, "bamboohr.hire_acknowledgement").map((r) => r.result), ["skipped"]);
+  assert.match(of(odd, "bamboohr.hire_acknowledgement")[0].detail, /customHandbook/);
+  assert.equal(of(odd, "bamboohr.hire_background_check")[0].result, "pass");
+  // A hire whose record cannot be read skips both checks rather than failing them.
+  const denied: RestApi = { get: async (u) => (u.startsWith("/v1/employees?") ? bamboo().get(u) : res(403, { message: "Insufficient Permissions to view this employee" })) };
+  const d = await runBamboo(denied);
+  for (const id of ["hire_acknowledgement", "hire_background_check"]) {
+    assert.deepEqual(of(d, `bamboohr.${id}`).map((r) => r.result), ["skipped"], id);
+    assert.match(of(d, `bamboohr.${id}`)[0].detail, /employee 2 not readable/);
+  }
 });
 
 test("bamboohr.leaver_access_removed: one result per leaver of the period, joined with Okta; late or active fails", async () => {
-  const rs = await runBamboo(fakeRest(BHR, bambooRoutes()));
+  const rs = await runBamboo(bamboo());
   const l = of(rs, "bamboohr.leaver_access_removed");
   assert.deepEqual(l.map((r) => [r.resource, r.result]), [["bamboohr acme employee 3 left 2026-09-30", "pass"], ["bamboohr acme employee 4 left 2026-10-10", "fail"]]);
   assert.match(l[0].detail, /DEPROVISIONED at 2026-10-01T05:00:00.000Z, 5 h after the last day ended; within 24 h required/);
@@ -42,35 +105,35 @@ test("bamboohr.leaver_access_removed: one result per leaver of the period, joine
 
 test("bamboohr.leaver_access_removed: a disable after the window fails; no account passes but is marked incomplete; no IdP named skips", async () => {
   oktaUsers["fay@acme.example"] = { ...(oktaUsers["fay@acme.example"] as object), statusChanged: "2026-10-03T00:00:00.000Z" };
-  let l = of(await runBamboo(fakeRest(BHR, bambooRoutes())), "bamboohr.leaver_access_removed");
+  let l = of(await runBamboo(bamboo()), "bamboohr.leaver_access_removed");
   assert.equal(l[0].result, "fail");
   assert.match(l[0].detail, /48 h after/);
   oktaUsers["fay@acme.example"] = { ...(oktaUsers["fay@acme.example"] as object), statusChanged: "2026-10-01T05:00:00.000Z" };
-  const gone = await runBamboo(fakeRest(BHR, bambooRoutes({ inactive: [{ ...inactive()[0], workEmail: "nobody@acme.example" }] })));
+  const gone = await runBamboo(bamboo({ inactive: [{ ...inactive()[0], workEmail: "nobody@acme.example" }] }));
   l = of(gone, "bamboohr.leaver_access_removed");
   assert.equal(l[0].result, "pass");
   assert.equal(l[0].complete, false);
-  l = of(await runBamboo(fakeRest(BHR, bambooRoutes()), { opts: { "bamboohr-idp": undefined } }), "bamboohr.leaver_access_removed");
+  l = of(await runBamboo(bamboo(), { opts: { "bamboohr-idp": undefined } }), "bamboohr.leaver_access_removed");
   assert.ok(l.every((r) => r.result === "skipped" && /--bamboohr-idp/.test(r.detail)));
 });
 
 test("bamboohr: hires are judged on acknowledgement, background check and training; the org chart on managers and titles", async () => {
   const csv = trainingCsv("2,Security Awareness 2026,2026-06-10\n");
-  let rs = await runBamboo(fakeRest(BHR, bambooRoutes()), { opts: { "training-csv": csv } });
+  let rs = await runBamboo(bamboo(), { opts: { "training-csv": csv } });
   for (const id of ["hire_acknowledgement", "hire_background_check", "hire_training"]) {
     assert.deepEqual(of(rs, `bamboohr.${id}`).map((r) => [r.resource, r.result]), [["bamboohr acme employee 2 started 2026-06-01", "pass"]], id);
   }
   assert.equal(of(rs, "bamboohr.org_chart_complete")[0].result, "pass");
   // Weakened: no acknowledgement, no background check, training too late, a second person without a manager.
   const weak = active();
-  delete (weak[1] as Record<string, unknown>).customCodeOfConduct;
-  delete (weak[1] as Record<string, unknown>).customBackground;
-  weak[1].supervisorEId = null;
-  rs = await runBamboo(fakeRest(BHR, bambooRoutes({ active: weak })), { opts: { "training-csv": trainingCsv("2,Security Awareness 2026,2026-09-01\n") } });
+  (weak[1] as Record<string, unknown>).customCodeOfConduct = null;
+  (weak[1] as Record<string, unknown>).customBackground = "";
+  weak[1].reportsToId = null;
+  rs = await runBamboo(bamboo({ active: weak }), { opts: { "training-csv": trainingCsv("2,Security Awareness 2026,2026-09-01\n") } });
   for (const id of ["hire_acknowledgement", "hire_background_check", "hire_training", "org_chart_complete"]) assert.equal(of(rs, `bamboohr.${id}`)[0].result, "fail", id);
   assert.match(of(rs, "bamboohr.org_chart_complete")[0].detail, /2 without a manager/);
   // Without the named fields or the export, those checks are skipped, never passed.
-  rs = await runBamboo(fakeRest(BHR, bambooRoutes()), { opts: { "bamboohr-ack-field": undefined, "bamboohr-background-field": undefined } });
+  rs = await runBamboo(bamboo(), { opts: { "bamboohr-ack-field": undefined, "bamboohr-background-field": undefined } });
   for (const id of ["hire_acknowledgement", "hire_background_check", "hire_training"]) assert.equal(of(rs, `bamboohr.${id}`)[0].result, "skipped", id);
 });
 
@@ -78,10 +141,10 @@ test("bamboohr: a field the key's user cannot read is reported as unreadable, no
   const a = active();
   (a[1] as Record<string, unknown>).customBackground = null;
   a[1]._restrictedFields = ["customBackground"] as never;
-  const rs = await runBamboo(fakeRest(BHR, bambooRoutes({ active: a })));
+  const rs = await runBamboo(bamboo({ active: a }));
   const b = of(rs, "bamboohr.hire_background_check");
   assert.deepEqual(b.map((r) => r.result), ["skipped"]);
-  assert.match(b[0].detail, /cannot read the field customBackground/);
+  assert.match(b[0].detail, /field customBackground.*cannot read/);
 });
 
 test("bamboohr: no key, a bad subdomain or a 403 gives skipped for every check; the key never reaches a result", async () => {
@@ -125,6 +188,27 @@ test("rippling: follows next_link, joins leavers with the identity provider, rea
   assert.equal(of(rs, "rippling.org_chart_complete")[0].result, "pass");
   assert.ok(!/Fay|Eli|acme\.example"|rip-token/.test(JSON.stringify(rs.map((r) => r.detail))));
   assert.equal(customField(workers()[1], "background check"), "2026-05-25");
+});
+
+test("rippling: custom_fields is asked for with expand=custom_fields, as the Worker schema marks it expandable", async () => {
+  // Rippling as its reference reads (2026-12-15): custom_fields comes back only when expanded, and next_link keeps the query.
+  const calls: string[] = [];
+  const base = fakeRest(RIP, ripRoutes(), calls);
+  const api: RestApi = {
+    async get(url) {
+      const r = await base.get(url);
+      const expanded = (q(url.replace(RIP, "")).get("expand") ?? "").split(",").includes("custom_fields");
+      const body = r.body as { results: Record<string, unknown>[]; next_link: string | null };
+      return ok({ ...body, results: body.results.map(({ custom_fields, ...w }) => (expanded ? { ...w, custom_fields } : w)),
+        next_link: body.next_link ? `${body.next_link}&expand=custom_fields` : null });
+    },
+  };
+  const rs = await runRip(api);
+  assert.equal(q(calls[0]).get("expand"), "custom_fields");
+  assert.equal(q(calls[0]).get("limit"), "100");
+  // Before 2026-12-15 no expand was sent, so no worker carried a custom field and both checks were skipped.
+  assert.equal(of(rs, "rippling.hire_acknowledgement")[0].result, "pass");
+  assert.equal(of(rs, "rippling.hire_background_check")[0].result, "pass");
 });
 
 test("rippling: a custom field no worker carries is reported as misnamed, not as failing hires; 401 skips everything", async () => {
@@ -188,7 +272,7 @@ test("directory: JumpCloud gives the state only (no time is recorded), so a pass
   });
   const d = jumpcloudDirectory(api);
   assert.deepEqual(await d.lookup("fay@acme.example"), { state: "disabled", id: "j-fay", how: "JumpCloud suspended (no time recorded)" });
-  const rs = await runBamboo(fakeRest(BHR, bambooRoutes({ inactive: [inactive()[0]] })), { opts: { "bamboohr-idp": "jumpcloud" }, clients: { jumpcloud: api } });
+  const rs = await runBamboo(bamboo({ inactive: [inactive()[0]] }), { opts: { "bamboohr-idp": "jumpcloud" }, clients: { jumpcloud: api } });
   const l = of(rs, "bamboohr.leaver_access_removed")[0];
   assert.equal(l.result, "pass");
   assert.equal(l.complete, false);
@@ -196,6 +280,6 @@ test("directory: JumpCloud gives the state only (no time is recorded), so a pass
 
 test("hris: an identity provider that refuses gives a skipped leaver result with the HTTP status, never a pass", async () => {
   const denied: RestApi = { get: async (): Promise<HttpResponse> => res(403, { errorSummary: "You do not have permission" }) };
-  const rs = await runBamboo(fakeRest(BHR, bambooRoutes()), { clients: { okta: denied } });
+  const rs = await runBamboo(bamboo(), { clients: { okta: denied } });
   for (const r of of(rs, "bamboohr.leaver_access_removed")) { assert.equal(r.result, "skipped"); assert.match(r.detail, /HTTP 403/); }
 });

@@ -107,6 +107,18 @@
    "title": "Each Log Analytics workspace keeps logs for at least the required period (default 365 days)",
    "scope": "Workspaces - List (GET /providers/Microsoft.OperationalInsights/workspaces, Reader): properties.retentionInDays against --azure-log-retention-days (default 365). Tables that set their own retention, and long-term (archive) retention, are not read. Microsoft Sentinel keeps its data in such a workspace, so this check covers it.",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "azure.avd_redirection_restricted",
+   "title": "Each Azure Virtual Desktop host pool turns clipboard and drive redirection off itself, and redirects no USB device",
+   "scope": "redirectclipboard and drivestoredirect in each host pool's customRdpProperty (Host Pools - List, 2026-04-16). A property left out fails: Microsoft documents opposite defaults for it. A pool named with --azure-avd-redirection-allowed passes. A session host's own policy can restrict further and is not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "azure.avd_diagnostics_on",
+   "title": "Each Azure Virtual Desktop host pool sends its connection, error and management logs to a destination",
+   "scope": "Diagnostic settings of each host pool: a workspace, storage account, event hub or partner, with allLogs or Connection, Error and Management on.",
+   "evidenceType": "Configuration"
   }
  ]
 }

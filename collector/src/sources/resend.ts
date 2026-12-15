@@ -187,12 +187,15 @@ export const resend: Source = {
           const created = resendTime(k.created_at);
           if (created === undefined || (now - created) / DAY_MS > maxAge) old.push(created === undefined ? `${id}:unknown age` : `${id}:${Math.floor((now - created) / DAY_MS)}d`);
           const used = resendTime(k.last_used_at);
-          if (used === undefined || (now - used) / DAY_MS > inactive) idle.push(used === undefined ? `${id}:never used` : `${id}:${Math.floor((now - used) / DAY_MS)}d`);
+          // A key made within the window and not used yet is new, not idle (P09 review, 2026-12-15): it failed until its
+          // first request, so every rotation failed for a day.
+          const fresh = used === undefined && created !== undefined && (now - created) / DAY_MS <= inactive;
+          if (!fresh && (used === undefined || (now - used) / DAY_MS > inactive)) idle.push(used === undefined ? `${id}:never used` : `${id}:${Math.floor((now - used) / DAY_MS)}d`);
         }
         out.add("api_keys_rotated", old.length ? "fail" : "pass",
           `${ks.length} API key(s), ${old.length} older than ${maxAge} days${firstIds(old)}; every key created within ${maxAge} days required (--resend-key-max-age-days)`, "resend team", read);
         out.add("api_keys_in_use", idle.length ? "fail" : "pass",
-          `${ks.length} API key(s), ${idle.length} not used in the last ${inactive} days${firstIds(idle)}; every key used within ${inactive} days required, or expire it (--resend-inactive-days)`, "resend team", read);
+          `${ks.length} API key(s), ${idle.length} not used in the last ${inactive} days${firstIds(idle)}; every key used within ${inactive} days (or made within them) required, or delete it (--resend-inactive-days)`, "resend team", read);
       }
     }
     return redact(out.results, [ctx.env[RESEND_ENV.token]]);

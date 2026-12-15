@@ -93,6 +93,12 @@
    "title": "Web sessions sign out after the allowed idle time",
    "scope": "The tenant's default activity-based timeout policy (Microsoft 365 web apps); at most --entra-idle-minutes (default 60, a Sagentix default).",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "entra.ca_avd_mfa",
+   "title": "Conditional Access requires MFA for Azure Virtual Desktop",
+   "scope": "Judged only with --entra-avd: an enabled policy whose applications include Azure Virtual Desktop (9cdead84-a844-4324-93f2-b2e6bb768d07) or All, requiring MFA or an authentication strength. Whether Windows Cloud Login is also covered is said in the detail.",
+   "evidenceType": "Configuration"
   }
  ]
 }

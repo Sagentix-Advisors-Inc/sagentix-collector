@@ -17,18 +17,20 @@ export const q = (url: string) => new URL(`https://x${url}`).searchParams;
 
 /** BambooHR rows: a CEO, a June hire, two leavers in the period (one disabled in time, one still active) and an old one. */
 export const active = () => [
-  { employeeId: "1", status: "Active", firstName: "Dana", lastName: "Root", jobTitleName: "CEO", jobTitle: "CEO", workEmail: "dana@acme.example", hireDate: "2019-01-07", supervisorEId: null, _restrictedFields: [] },
-  { employeeId: "2", status: "Active", firstName: "Eli", lastName: "New", jobTitle: "Engineer", workEmail: "eli@acme.example", hireDate: "2026-06-01", supervisorEId: "1",
+  { employeeId: "1", status: "Active", firstName: "Dana", lastName: "Root", jobTitleName: "CEO", jobTitle: "CEO", workEmail: "dana@acme.example", hireDate: "2019-01-07", reportsToId: null, _restrictedFields: [] },
+  { employeeId: "2", status: "Active", firstName: "Eli", lastName: "New", jobTitle: "Engineer", workEmail: "eli@acme.example", hireDate: "2026-06-01", reportsToId: "1",
     customCodeOfConduct: "2026-06-01", customBackground: "2026-05-20", _restrictedFields: [] },
 ];
 export const inactive = () => [
-  { employeeId: "3", status: "Inactive", firstName: "Fay", jobTitle: "Analyst", workEmail: "fay@acme.example", hireDate: "2021-03-01", terminationDate: "2026-09-30", supervisorEId: "1", _restrictedFields: [] },
-  { employeeId: "4", status: "Inactive", firstName: "Gus", jobTitle: "Sales", workEmail: "gus@acme.example", hireDate: "2022-03-01", terminationDate: "2026-10-10", supervisorEId: "1", _restrictedFields: [] },
-  { employeeId: "5", status: "Inactive", firstName: "Hal", jobTitle: "Ops", workEmail: "hal@acme.example", hireDate: "2018-03-01", terminationDate: "2024-02-01", supervisorEId: "1", _restrictedFields: [] },
+  { employeeId: "3", status: "Inactive", firstName: "Fay", jobTitle: "Analyst", workEmail: "fay@acme.example", hireDate: "2021-03-01", terminationDate: "2026-09-30", reportsToId: "1", _restrictedFields: [] },
+  { employeeId: "4", status: "Inactive", firstName: "Gus", jobTitle: "Sales", workEmail: "gus@acme.example", hireDate: "2022-03-01", terminationDate: "2026-10-10", reportsToId: "1", _restrictedFields: [] },
+  { employeeId: "5", status: "Inactive", firstName: "Hal", jobTitle: "Ops", workEmail: "hal@acme.example", hireDate: "2018-03-01", terminationDate: "2024-02-01", reportsToId: "1", _restrictedFields: [] },
 ];
 export const page = (data: unknown[]) => ok({ data, meta: { total: data.length, page: { limit: 1000, nextCursor: null, prevCursor: null } }, _links: { self: { href: "x" } } });
 export const bambooRoutes = (over: { active?: unknown[]; inactive?: unknown[] } = {}) => ({
   "/v1/employees": (url: string) => page(q(url).get("filter[status]") === "active" ? over.active ?? active() : over.inactive ?? inactive()),
+  // Custom fields come only from the single-employee GET (documentation.bamboohr.com/reference/get-employee, read 2026-12-15).
+  "/v1/employees/2": () => ok({ id: "2", customCodeOfConduct: "2026-06-01", customBackground: "2026-05-20" }),
 });
 
 /** Okta: Fay deprovisioned 5 h after her last day ended, Gus still active. */

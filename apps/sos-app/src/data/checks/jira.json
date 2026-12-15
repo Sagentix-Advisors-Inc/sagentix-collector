@@ -76,6 +76,18 @@
    "title": "A review of the system's availability and recovery design was resolved within the last 12 months",
    "scope": "Issues the availability-review JQL selects; the design itself is not read.",
    "evidenceType": "Audit Record"
+  },
+  {
+   "id": "jira.access_request_approval",
+   "title": "Access requests from the last 90 days carry an approval",
+   "scope": "Issues the access-request JQL selects, created in the lookback window, by the approval field given with --jira-approval-field: an empty one, or one that reads as refused or waiting, fails. Access given without a ticket is not visible. The result carries the list of the last --jira-population-days for an auditor's sample.",
+   "evidenceType": "Audit Record"
+  },
+  {
+   "id": "jira.no_public_projects",
+   "title": "No Jira permission scheme grants anything to people who are not signed in",
+   "scope": "Every permission scheme of the site and the permissions it gives to the holder anyone. A scheme no project uses is judged too. Filters and dashboards shared with the public are not read.",
+   "evidenceType": "Configuration"
   }
  ]
 }

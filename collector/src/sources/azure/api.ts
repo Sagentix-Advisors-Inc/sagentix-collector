@@ -46,6 +46,9 @@ export const API = {
   resources: "2021-04-01",
   // Virtual Machines - List All and Instance View (learn.microsoft.com/rest/api/compute/virtual-machines/, read 2026-10-26).
   compute: "2026-04-01",
+  // Host Pools - List (learn.microsoft.com/rest/api/desktopvirtualization/host-pools/list?view=rest-desktopvirtualization-2026-04-16,
+  // read 2026-12-14): 2026-04-16 is the newest generally available version.
+  desktopVirtualization: "2026-04-16",
 } as const;
 
 const headersOf = (res: Response): Record<string, string> => {

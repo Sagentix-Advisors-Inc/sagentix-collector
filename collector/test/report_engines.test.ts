@@ -85,6 +85,10 @@ test("trivy: db_current reads the database time from a client/server report or t
   assert.equal(r.result, "skipped"); assert.match(r.detail, /--trivy-version-report/);
   const version = file({ Version: "0.76.2", VulnerabilityDB: { Version: 2, UpdatedAt: at(9), DownloadedAt: at(9) } });
   assert.equal(one(await run(trivy, { "trivy-report": plain, "trivy-version-report": version }), "trivy.db_current").result, "fail");
+  // P09 review (2026-12-15): a version report saved after the scan (database newer than the scan) is no proof: skipped, never a pass.
+  const later = file({ Version: "0.76.2", VulnerabilityDB: { Version: 2, UpdatedAt: at(-3), DownloadedAt: at(-3) } });
+  const lr = one(await run(trivy, { "trivy-report": plain, "trivy-version-report": later }), "trivy.db_current");
+  assert.equal(lr.result, "skipped"); assert.match(lr.detail, /after the scan/);
 });
 
 // ── Grype (grype/presenter/json/testdata/snapshot/*.golden; models/vulnerability.go) ────────────────

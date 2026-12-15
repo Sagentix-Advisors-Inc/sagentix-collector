@@ -190,7 +190,7 @@ Version 0.5.0 hardens the channel (`apps/sos-app/docs/COLLECTOR_CHANNEL.md`, sec
 
 ### What each result says about its read (format 3)
 
-The body is format `sagentix-collect/3`: format 2 plus optional fields on each result that say how it was read. `method` is `config-read`, `log-sample` or `active-test`; `expected` and `observed` are the value the check wanted and the one it found; `itemsRead`, `pagesRead` and `complete` say how much of a paged list was read; `apiError` is `{status, message}` of the call that failed. A source sets `complete: false` on every result built from a list it stopped reading (Cloudflare stops at 40 pages, Entra ID and Google Workspace at 200, Okta at 100, the device sources at their `--*-max-*` caps). sos-app does not count a pass from such a list, or one beside a failed call, so raise the cap or narrow the scope until the run reads everything. Credentials are cut from `apiError`, `expected` and `observed` the same way as from `detail`.
+The body is format `sagentix-collect/3`: format 2 plus optional fields on each result that say how it was read. `method` is `config-read`, `log-sample` or `active-test`; `expected` and `observed` are the value the check wanted and the one it found; `itemsRead`, `pagesRead` and `complete` say how much of a paged list was read; `apiError` is `{status, message}` of the call that failed; `environment` (0.7.0) is `production`, `staging`, `test` or `other` when the client named one. A source sets `complete: false` on every result built from a list it stopped reading (Cloudflare stops at 40 pages, Entra ID and Google Workspace at 200, Okta at 100, the device sources at their `--*-max-*` caps). sos-app does not count a pass from such a list, or one beside a failed call, so raise the cap or narrow the scope until the run reads everything. Credentials are cut from `apiError`, `expected` and `observed` the same way as from `detail`.
 
 ### Config file
 
@@ -356,11 +356,17 @@ None of the five adds an npm dependency. AWS requests are signed with SigV4 in `
 
 **Create:** apply `iac/aws/evidence-role` (an IAM role with the AWS managed **SecurityAudit** policy, `arn:aws:iam::aws:policy/SecurityAudit`, trusted by GitHub Actions OIDC for one repository). ViewOnlyAccess is not enough: it lacks the credential report, KMS rotation status and bucket encryption, and those checks come back `skipped`.
 
-**Credentials:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, which `aws-actions/configure-aws-credentials` exports after assuming the role; or `AWS_ROLE_ARN` with `AWS_WEB_IDENTITY_TOKEN_FILE` (the collector calls `AssumeRoleWithWebIdentity`). Shared config profiles, SSO and the EC2/ECS metadata endpoints are not read. `--aws-role-arn` with `--aws-external-id` assumes a second role first, for the cross-account path.
+**Credentials:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, which `aws-actions/configure-aws-credentials` exports after assuming the role; or `AWS_ROLE_ARN` with `AWS_WEB_IDENTITY_TOKEN_FILE` (the collector calls `AssumeRoleWithWebIdentity`). Inside an Amazon Elastic Container Service (ECS) task it takes the task role from `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` (since 0.7.0), always at the fixed address 169.254.170.2. Shared config profiles, SSO and the EC2 instance metadata endpoint are not read. `--aws-role-arn` with `--aws-external-id` assumes a second role first, for the cross-account path.
 
-**Options:** `--aws-regions us-east-1,ca-central-1` (default `AWS_REGION`, else us-east-1; the first is the home region for CloudTrail and S3 Control), `--aws-key-max-age-days` (default 90), `--aws-inactive-days` (default 90, for `iam_users_inactive`).
+**In your own account:** `deploy/aws/` holds two CloudFormation templates that run the collector daily on AWS Fargate with a read-only role, and names every permission ([README](deploy/aws/README.md)).
 
-The client sends only actions named `Get*`, `List*` or `Describe*`, plus `iam:GenerateCredentialReport` (it makes IAM build the report the collector then reads) and the two STS calls that open the session; anything else throws before it is signed. One run covers the credentials' account.
+**Options:** `--aws-regions us-east-1,ca-central-1` (default `AWS_REGION`, else us-east-1; the first is the home region for CloudTrail and S3 Control), `--aws-key-max-age-days` (default 90), `--aws-inactive-days` (default 90, for `iam_users_inactive`), `--aws-session-max-hours` (default 8) and `--aws-drift-max-days` (default 90).
+
+**Several accounts (0.7.0):** `--aws-org-role sagentix-collector-readonly` lists the AWS Organization's accounts (`organizations:ListAccounts`, from the management account or a delegated administrator) and reads each active one through the role of that name. An account that refuses the role comes back `skipped`; the others are still read. Account names and e-mail addresses are dropped.
+
+**Environments (0.7.0):** `--aws-environments 111122223333=production,444455556666=staging` says what each account is for; a tag on the account or the resource (`--aws-environment-tag`, default `Environment`) says it too. Each result then carries `environment`: production, staging, test or other. A resource's own tag wins over its account; the list wins over an account's tag.
+
+The client sends only actions named `Get*`, `List*` or `Describe*`, plus `iam:GenerateCredentialReport` (it makes IAM build the report the collector then reads) and the two STS calls that open the session; anything else throws before it is signed. One run covers the credentials' account, unless `--aws-org-role` is given.
 
 ```sh
 node src/cli.ts run --source aws --aws-regions us-east-1,ca-central-1 \
@@ -396,8 +402,48 @@ node src/cli.ts run --source aws --aws-regions us-east-1,ca-central-1 \
 | `ssm_patch_compliance` | Each running EC2 instance is `COMPLIANT` in Patch Manager (`ListResourceComplianceSummaries`, ComplianceType Patch); no Patch summary fails |
 | `backup_jobs_succeeded` | Each resource's latest AWS Backup job in the last `--aws-backup-window-days` (default 7) is `COMPLETED` (`ListBackupJobs`, `backup:ListBackupJobs`); no finished job fails |
 | `restore_tested` | At least one `COMPLETED` restore job in the last `--aws-restore-test-days` (default 365) (`ListRestoreJobs`, `backup:ListRestoreJobs`; restore testing plans write these too) |
+| `s3_object_lock_in_use` | At least one S3 bucket is versioned and keeps objects under an Object Lock retention |
+| `identity_center_session_length` | Each IAM Identity Center permission set ends its session within 8 hours |
+| `cognito_mfa_required` | Each Cognito user pool requires MFA for password sign-in |
+| `cognito_password_policy` | Each Cognito user pool requires passwords of 14 characters, with temporary ones valid 7 days or less |
+| `cognito_threat_protection` | Each Cognito user pool has threat protection in full-function mode |
+| `cognito_deletion_protection` | Each Cognito user pool has deletion protection on |
+| `cognito_client_tokens` | Each Cognito app client keeps Cognito's default token lifetimes or shorter, and can revoke tokens |
+| `ecs_not_privileged` | No container of an ECS task in use is privileged |
+| `ecs_non_root_user` | Each Linux container of an ECS task in use names a user other than root |
+| `ecs_readonly_root_fs` | Each Linux container of an ECS task in use has a read-only root file system |
+| `ecs_host_isolation` | No ECS task in use shares the host's process, inter-process or network namespace |
+| `ecs_no_plaintext_secrets` | No ECS task in use passes a secret as a plain-text environment variable |
+| `ecs_logging` | Each container of an ECS task in use has a log driver |
+| `ecs_no_public_ip` | No ECS service gives its tasks a public IP address |
+| `elb_https_redirect` | Each application load balancer redirects HTTP to HTTPS, or has no HTTP listener |
+| `elb_tls_policy` | Each load balancer's HTTPS and TLS listeners accept TLS 1.2 or later only |
+| `elb_access_logs` | Each application load balancer keeps access logs |
+| `elb_deletion_protection` | Each load balancer has deletion protection on |
+| `route53_dnssec` | Each public Route 53 hosted zone is signed with DNSSEC |
+| `route53_query_logging` | Each public Route 53 hosted zone logs DNS queries |
+| `route53_domain_lock` | Each domain registered with Route 53 has its transfer lock on |
+| `route53_domain_renewal` | Each domain registered with Route 53 renews by itself |
+| `cfn_termination_protection` | Each CloudFormation stack has termination protection on |
+| `cfn_no_drift` | Each CloudFormation stack was checked for drift within 90 days and matches its template |
+| `workspaces_encrypted` | Each Amazon WorkSpace has its root and user volumes encrypted |
+| `workspaces_ip_restricted` | Each WorkSpaces directory limits the addresses people may connect from |
+| `workspaces_second_factor` | No WorkSpaces directory relies on the directory password alone |
+| `workspaces_maintenance` | Each WorkSpaces directory keeps maintenance mode on |
+| `rds_deletion_protection` | Each RDS DB instance and Aurora cluster has deletion protection on |
+| `rds_minor_upgrades` | Each RDS DB instance installs minor engine versions by itself |
+| `rds_password_managed` | Each RDS database uses IAM authentication, or has RDS keep and rotate its master password |
+| `rds_tls_required` | Each RDS database refuses a connection without TLS |
+| `rds_multi_az` | Each production RDS DB instance has a standby in a second Availability Zone |
+| `alarm_root_use` | An alarm that reaches somebody watches use of the root user |
+| `alarm_iam_changes` | An alarm that reaches somebody watches changes to IAM policies |
+| `alarm_signin_failures` | An alarm that reaches somebody watches failed console sign-ins |
+| `prod_own_account` | Production runs in an AWS account of its own |
+| `prod_snapshots_stay` | No snapshot of a production database is shared with a non-production account or made public |
 
-The four checks added on 2026-10-26 need no new permission: SecurityAudit (policy v94) grants `s3:GetBucket*`, `ec2:Describe*` and `ssm:ListResourceComplianceSummaries`. `iam_users_inactive`, `s3_bucket_not_public` and `ssm_patch_compliance` overlap Prowler checks on purpose: they serve a client whose role stays at SecurityAudit alone, without the runner image or Prowler's extra read policy.
+The four checks added on 2026-10-26 need no new permission: SecurityAudit (policy v94) grants `s3:GetBucket*`, `ec2:Describe*` and `ssm:ListResourceComplianceSummaries`. Nor do the 37 added on 2026-12-14 (policy v96); only `restore_tested` needs ViewOnlyAccess beside it. Where one of the 37 reads the setting a Prowler check reads, on the same resource, sos-app lets this one decide. Two replies can hold a secret, a Cognito app client's and a directory's RADIUS shared secret: the code takes the fields it names and nothing else, and a test holds it to that.
+
+`iam_users_inactive`, `s3_bucket_not_public` and `ssm_patch_compliance` overlap Prowler checks on purpose: they serve a client whose role stays at SecurityAudit alone, without the runner image or Prowler's extra read policy.
 
 ### Azure
 
@@ -467,9 +513,9 @@ node src/cli.ts run --source gcp --gcp-project acme-prod \
 
 **Create:** a Jira Cloud account that holds only the **Browse projects** project permission on the projects the queries name, and an API token for it.
 
-**Credentials:** `JIRA_BASE_URL` (https only), `JIRA_EMAIL`, `JIRA_API_TOKEN`. The collector calls one endpoint, `GET /rest/api/3/search/jql`, paging with `nextPageToken`, and asks only for `created`, `resolutiondate` and the approval field: never a summary or description.
+**Credentials:** `JIRA_BASE_URL` (https only), `JIRA_EMAIL`, `JIRA_API_TOKEN`. A token with the one scope `read:jira-work` is enough; the collector finds the gateway such a token needs. It calls `GET /rest/api/3/search/jql`, paging with `nextPageToken`, and asks only for dates, type, status, links and the approval field, never a summary or description; and `GET /rest/api/3/permissionscheme`, to see whether a project is open to the public.
 
-**Options:** `--jira-change-jql` with `--jira-approval-field <field id>`, `--jira-incident-jql` with `--jira-incident-sla-hours` (default 72), `--jira-security-jql` with `--jira-security-max-age-days` (default 30), `--jira-lookback-days` (default 90). A check whose query is not given is skipped. Each check gives one result per query, with counts and up to 50 failing issue keys.
+**Options:** `--jira-change-jql` with `--jira-approval-field <field id>`, `--jira-incident-jql` with `--jira-incident-sla-hours` (default 72), `--jira-security-jql` with `--jira-security-max-age-days` (default 30), `--jira-access-request-jql` (judged by the same approval field), `--jira-lookback-days` (default 90), `--jira-population-days` (default 365: how far back changes, incidents and access requests are listed for an auditor's sample). A check whose query is not given is skipped. Each check gives one result per query, with counts and up to 50 failing issue keys.
 
 ```sh
 node src/cli.ts run --source jira \
@@ -485,6 +531,39 @@ These show that change, incident and security-issue records exist and how they a
 | `change_approval` | Change records from the last 90 days carry an approval or reviewer |
 | `incident_sla` | Incidents from the last 90 days were resolved within the SLA |
 | `security_issue_age` | No security issue stays open longer than the allowed age |
+
+### Confluence, Atlassian organization, Statuspage, Bitbucket and Jenkins
+
+Five sources added on 2026-12-14. Each sends GET requests only, names spaces, accounts, repositories and incidents by id or key, and never sends a title, a name or an email. What each passes is in its checks' titles; what it cannot read stays a file you upload.
+
+| Source | Credentials | Main options | What no read-only API shows |
+| --- | --- | --- | --- |
+| `confluence` | `CONFLUENCE_BASE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN` (scopes `read:space`, `read:space.permission`, `read:configuration`, `read:page`, `read:group`, `read:user`, each ending in `:confluence`) | `--confluence-confidential-space`, `--confluence-restricted-space`, `--confluence-everyone-group` | the site's anonymous-access switch; public links |
+| `atlassian` | `ATLASSIAN_ORG_API_KEY` (scopes `read:accounts:admin`, `read:directories:admin`, `read:domains:admin`, `read:tokens:admin`, `read:keys:admin`, `read:events:admin`) | `--atlassian-org`, `--atlassian-idp` | the authentication policies: single sign-on enforced, two-step verification mandatory |
+| `statuspage` | none: the page's public API | `--statuspage-url`, `--statuspage-notice-hours` | anything past the 50 most recent incidents; subscriber counts |
+| `bitbucket` | `BITBUCKET_EMAIL`, `BITBUCKET_API_TOKEN` (scopes `read:repository:bitbucket`, `read:pullrequest:bitbucket`, `read:workspace:bitbucket`) | `--bitbucket-workspace`, `--bitbucket-repo`, `--bitbucket-public-repo` | branch restrictions (they need an admin scope to read); required two-step verification |
+| `jenkins` | `JENKINS_URL` (https, or the same machine), `JENKINS_USER`, `JENKINS_API_TOKEN` (Overall/Read, Job/Read, Overall/SystemRead) | `--jenkins-deploy-job` | the sign-in realm, who holds which permission, the script approval queue |
+
+`atlassian` can also stand among the identity providers of an HR source: `--bamboohr-idp okta,atlassian` gives one result per leaver and system.
+
+### Zendesk, HubSpot, Slack, Duo, Sentry, Splunk and Azure Virtual Desktop
+
+Six sources and three Azure and Entra ID checks added on 2026-12-14, 32 checks in all. Each sends GET requests only (Zendesk's and Duo's token or signature work happens on the Mac or runner; Zendesk's token request is the one POST, to its own token endpoint), counts people instead of naming them, and never sends an email address. None was run against a live account yet: the checks rest on each vendor's documented answers, read that day.
+
+| Source | Credentials | Main options | What no read-only API shows |
+| --- | --- | --- | --- |
+| `zendesk` | `ZENDESK_CLIENT_ID`, `ZENDESK_CLIENT_SECRET` (an admin's OAuth client allowed only `read security:read account_settings:read users:read`) | `--zendesk-subdomain`, `--zendesk-max-admins`, `--zendesk-require-ip-restriction` | the API token list; automatic redaction; attachment expiry |
+| `hubspot` | `HUBSPOT_SERVICE_KEY` (scopes `settings.users.read`, `account-info.security.read`) | `--hubspot-max-super-admins`, `--hubspot-dormant-days` | whether two-step sign-in or single sign-on is required; connected apps and their scopes |
+| `slack` | `SLACK_TOKEN` (a workspace admin's user token: `users:read`, `users:read.email`, `channels:read`, `groups:read`) | `--slack-max-admins`, `--slack-external-channel`, `--slack-sso` | single sign-on or 2FA required, session length, app approval, retention (Enterprise Admin API only) |
+| `duo` | `DUO_API_HOST`, `DUO_IKEY`, `DUO_SKEY` (Admin API: Grant resource - Read, Grant administrators - Read; v5 signature) | `--duo-max-owners`, `--duo-require-trusted-endpoints` | account settings (they need Grant settings, which also writes) |
+| `sentry` | `SENTRY_AUTH_TOKEN` (service account: `org:read`, `member:read`, `project:read`) | `--sentry-org`, `--sentry-url`, `--sentry-max-owners` | how long events are kept |
+| `splunk` | `SPLUNK_TOKEN` (a role with no write capability; Splunk Cloud: the search-api allow list) | `--splunk-url`, `--splunk-index`, `--splunk-admin-role`, `--splunk-quiet-hours`, `--splunk-retention-days` | users, SAML single sign-on, which hosts went quiet (each needs a capability that can also write, or a search, which is a POST) |
+
+Azure reads each Virtual Desktop host pool's redirection settings and diagnostic settings with the Reader role it already holds (`--azure-avd-redirection-allowed` names a pool where redirection is on by intent). Entra ID judges `ca_avd_mfa` when `--entra-avd` is given. `slack` can also stand among the identity providers of an HR source: `--bamboohr-idp okta,slack` looks each leaver up in Slack, which keeps its own accounts.
+
+### Lists for an auditor's sample
+
+Jira changes, incidents and access requests, Bitbucket's merged pull requests, Jenkins deployments and Statuspage's incidents and maintenances come with a `population`: one line per record of the period (id, type, dates, state), at most 5,000. `complete` is false when the source could not read every record, and sos-app then refuses to sample from it. An sos-app older than 2026-12-14 ignores the field.
 
 ### Training records (LMS)
 

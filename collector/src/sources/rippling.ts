@@ -1,15 +1,21 @@
 // Rippling (GET only), with an API token a Rippling admin makes under Developer > API credentials and grants only the
 // workers.read scope, read as joiners, leavers and the org chart (hris_common.ts).
 //
-// From Rippling's REST API documentation (all read 2026-11-07):
+// From Rippling's REST API documentation (read 2026-11-07 unless marked):
 //   Tokens: made at https://app.rippling.com/api-tokens/tokens by a user who may manage API tokens; scopes are chosen at
 //   creation and limited by the creator's own permissions; a token is revoked when its owner leaves or after 30 days
 //   unused, so a daily or weekly run keeps it alive. Requests go to https://rest.ripplingapis.com with
 //   Authorization: Bearer <token>. https://developer.rippling.com/documentation/rest-api/essentials/api-tokens
-//   GET /workers/?limit=100                                                                     workers.read
+//   GET /workers/?limit=100&expand=custom_fields                                                workers.read
 //     -> { __meta, results: [ { id, work_email, status (INIT, HIRED, ACCEPTED, ACTIVE, TERMINATED), start_date,
 //          end_date, manager_id, title, custom_fields, termination_details } ], next_link }
-//     https://developer.rippling.com/documentation/rest-api/reference/list-workers.md
+//     expand's possible values include custom_fields ("Relationships to include in the response"); no other scope is
+//     named for it beyond workers.read.
+//     https://developer.rippling.com/documentation/rest-api/reference/list-workers.md (read 2026-12-15)
+//   Worker.custom_fields: "Custom field values defined on the Employee object for this worker", marked "Expandable
+//     field", so it is absent unless expanded. https://developer.rippling.com/documentation/rest-api/reference/schemas/worker.md
+//     (read 2026-12-15); expand syntax: https://developer.rippling.com/documentation/rest-api/essentials/query-parameters.md
+//     (read 2026-12-15); scopes: https://developer.rippling.com/documentation/rest-api/essentials/permissions.md (read 2026-12-15)
 //   Pages: send the first request without a cursor, then follow next_link unchanged until it is null; limit is at most
 //   100. https://developer.rippling.com/documentation/rest-api/essentials/pagination
 //   Rate: 600 requests per 10 seconds per token and path; a 429 is retried after Retry-After.
@@ -19,7 +25,7 @@
 // reference, so both { "<name>": value } and { name|label|api_name, value } items are read; a field never found is
 // reported as such rather than failing every hire.
 //
-// Personal data: names, compensation and every expandable object are never asked for (no expand). A person is named in
+// Personal data: names, compensation and every other expandable object are never asked for (custom_fields is the only expand). A person is named in
 // a result by the Rippling worker id; the work email is used only for the identity-provider lookup and the LMS join.
 
 import type { Result, Source, SourceContext } from "../types.ts";
@@ -29,7 +35,7 @@ import { arr, fetchRest, isObj, ok, realSleep, redact, str, why, withRetry, type
 
 export const RIPPLING_ENV = { token: "RIPPLING_API_TOKEN" } as const;
 export const RIPPLING_BASE = "https://rest.ripplingapis.com";
-export const WORKERS = "/workers/?limit=100";
+export const WORKERS = "/workers/?limit=100&expand=custom_fields";
 const FIELD = /^[A-Za-z0-9][A-Za-z0-9_ .-]{0,63}$/;
 
 export function ripplingFromEnv(env: NodeJS.ProcessEnv, fetchFn: typeof fetch = fetch): RestApi | string {

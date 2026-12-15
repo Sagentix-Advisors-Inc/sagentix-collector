@@ -144,7 +144,7 @@ test("doctor jira: null, missing variables, an http base, and the JQL the config
   assert.equal(new URL(asked[0], "https://x.invalid").searchParams.get("jql"), "project = SEC");
   assert.match(r[1].fix!, /^grant the project permission Browse projects/);
   await PROBES.jira(dctx({ jira: t }));
-  assert.equal(new URL(asked[1], "https://x.invalid").searchParams.get("jql"), "order by created DESC", "no JQL option: the newest issue");
+  assert.equal(new URL(asked[1], "https://x.invalid").searchParams.get("jql"), "created >= -30d order by created DESC", "no JQL option: a recent issue (an unbounded search is refused)");
 });
 
 test("doctor files: none given fails with the option to give; a folder and a file are described", async () => {
@@ -610,7 +610,7 @@ test("directoryFor: one directory per provider per run; injected, null and envir
     assert.deepEqual(await (x as { lookup(e: string): Promise<unknown> }).lookup("a@x.example"), { state: "active", id }, idp);
   }
   assert.equal(directoryFor("okta", sctx({ okta: null })), "no okta client");
-  assert.match(directoryFor("ldap", sctx({})) as string, /^unknown identity provider "ldap"; one of okta, entra, google_workspace, jumpcloud$/);
+  assert.match(directoryFor("ldap", sctx({})) as string, /^unknown identity provider "ldap"; one of okta, entra, google_workspace, jumpcloud, atlassian, slack$/);
   assert.match(directoryFor("okta", sctx({})) as string, /OKTA_DOMAIN/);
   assert.match(directoryFor("entra", sctx({})) as string, /are not all set/);
   assert.equal(typeof directoryFor("google_workspace", sctx({})), "string");

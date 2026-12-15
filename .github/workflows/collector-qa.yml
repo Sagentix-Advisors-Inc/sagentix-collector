@@ -7,7 +7,9 @@
 #   smoke   the CLI as a customer runs it, as a process: `collector doctor` and a `--dry-run` over the recorded
 #           engine outputs in collector/test/fixtures, then the timing of a full dry run, written to the job summary.
 #
-# No network beyond the npm registry, no secret, nothing deployed or published. collector-security.yml stays the
+#   deploy-kit  the CloudFormation templates of collector/deploy/aws: cfn-lint (hash-pinned), then the kit's own tests.
+#
+# No network beyond the npm registry and PyPI, no secret, nothing deployed or published. collector-security.yml stays the
 # release gate (npm audit, Trivy, CodeQL); this workflow is the functional one.
 name: collector-qa
 
@@ -100,3 +102,15 @@ jobs:
             node test/bench.ts --runs 3 --latency-ms 20
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: cfn-lint, and what the kit promises
+        run: |
+          python3 -m venv "$RUNNER_TEMP/kit"
+          "$RUNNER_TEMP/kit/bin/pip" install -q --require-hashes -r collector/deploy/aws/ci-tools.lock.txt
+          "$RUNNER_TEMP/kit/bin/cfn-lint" collector/deploy/aws/*.yaml
+          "$RUNNER_TEMP/kit/bin/python" collector/deploy/aws/test_templates.py

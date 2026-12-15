@@ -1,0 +1,328 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Sagentix Comply collector, run once a day on AWS Fargate inside your own account. It reads settings with a read-only
+  role you control, signs the results and sends them out over HTTPS. Nothing connects in.
+
+# Every property below is described in the AWS CloudFormation Template Reference (docs.aws.amazon.com/AWSCloudFormation/
+# latest/TemplateReference/), read 2026-12-14. collector/deploy/aws/README.md says what each permission is for.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: "1. Sagentix Comply" }
+        Parameters: [Endpoint, KeyId]
+      - Label: { default: "2. Network" }
+        Parameters: [VpcId, SubnetIds, AssignPublicIp]
+      - Label: { default: "3. What to read" }
+        Parameters: [Regions, Environments, EnvironmentTag, OrganizationRoleName]
+      - Label: { default: "4. When, and which version" }
+        Parameters: [ScheduleExpression, ScheduleTimezone, CollectorImage, LogRetentionDays]
+    ParameterLabels:
+      Endpoint: { default: "Address of your Sagentix Comply" }
+      KeyId: { default: "Collector key ID" }
+      VpcId: { default: "VPC" }
+      SubnetIds: { default: "Subnets with a way out to the internet" }
+      AssignPublicIp: { default: "Give the task a public address" }
+      Regions: { default: "Regions to read" }
+      Environments: { default: "What each account is for" }
+      EnvironmentTag: { default: "Tag that names the environment" }
+      OrganizationRoleName: { default: "Role to use in every account of the organization" }
+      ScheduleExpression: { default: "When to run" }
+      ScheduleTimezone: { default: "Time zone" }
+      CollectorImage: { default: "Collector image" }
+      LogRetentionDays: { default: "Days to keep the collector's own log" }
+
+Parameters:
+  Endpoint:
+    Type: String
+    Description: "The address you sign in to, starting with https:// and with nothing after the host name."
+    AllowedPattern: "^https://[A-Za-z0-9.-]+$"
+  KeyId:
+    Type: String
+    Description: "The ID Sagentix Comply shows once you register the collector's public key."
+    AllowedPattern: "^[A-Za-z0-9-]{8,64}$"
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: "The network the task runs in. It opens no port."
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: "Private subnets behind a NAT gateway, or public subnets with the next answer set to ENABLED."
+  AssignPublicIp:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [DISABLED, ENABLED]
+    Description: "DISABLED with private subnets. ENABLED with public ones: the task then has an address for its few minutes of work, and its security group still lets nothing in."
+  Regions:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z]{2}(-[a-z]+)+-[0-9](,[a-z]{2}(-[a-z]+)+-[0-9])*$"
+    Description: "Comma-separated, for example ca-central-1,us-east-1. Empty reads this stack's region only."
+  Environments:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[0-9]{12}=[A-Za-z-]+(,[0-9]{12}=[A-Za-z-]+)*$"
+    Description: "Comma-separated, for example 111122223333=production,444455556666=staging. Empty if your accounts or resources carry a tag."
+  EnvironmentTag:
+    Type: String
+    Default: Environment
+    AllowedPattern: "^[A-Za-z0-9_.:/=+@-]{1,128}$"
+    Description: "The tag key on your accounts and resources whose value is production, staging, test or another word."
+  OrganizationRoleName:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[A-Za-z0-9_+=,.@-]{1,64}$"
+    Description: "Empty reads this account only. To read every account of your AWS Organization, the role name given to member-role.yaml (sagentix-collector-readonly)."
+  ScheduleExpression:
+    Type: String
+    Default: "cron(17 6 * * ? *)"
+    AllowedPattern: "^(cron|rate)\\(.+\\)$"
+    Description: "Every day at 06:17 by default."
+  ScheduleTimezone:
+    Type: String
+    Default: America/Toronto
+    Description: "An IANA time zone name."
+  CollectorImage:
+    Type: String
+    # No default until a stable release reads an ECS task's role (0.7.0): collector/RELEASING.md, "The AWS deployment kit".
+    AllowedPattern: "^ghcr\\.io/sagentix-advisors-inc/sagentix-collector-runner(:[0-9.]+)?@sha256:[0-9a-f]{64}$"
+    Description: "The signed image, named by its digest so that it cannot change under you. Version 0.7.0 or later; Sagentix Comply shows it on the collector's set-up page."
+  LogRetentionDays:
+    Type: Number
+    Default: 365
+    AllowedValues: [30, 90, 180, 365, 400, 545, 731]
+    Description: "One year covers a yearly audit."
+
+Conditions:
+  WholeOrganization: !Not [!Equals [!Ref OrganizationRoleName, ""]]
+  NamedEnvironments: !Not [!Equals [!Ref Environments, ""]]
+  NamedRegions: !Not [!Equals [!Ref Regions, ""]]
+
+Resources:
+  # ── What the collector may read ──────────────────────────────────────────────────────────────────────────
+  # The two AWS managed policies and nothing else. SecurityAudit covers every check but one; ViewOnlyAccess adds
+  # backup:ListRestoreJobs (aws.restore_tested). Remove this role and the collector can read nothing.
+  ReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "Read-only role of the Sagentix Comply collector"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*" }
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/SecurityAudit"
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/job-function/ViewOnlyAccess"
+      Policies:
+        - !If
+          - WholeOrganization
+          - PolicyName: assume-the-read-only-role-of-each-account
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action: sts:AssumeRole
+                  Resource: !Sub "arn:${AWS::Partition}:iam::*:role/${OrganizationRoleName}"
+          - !Ref AWS::NoValue
+
+  # ── What starts it ───────────────────────────────────────────────────────────────────────────────────────
+  # Used by ECS before the container starts: it writes the log and hands over the signing key. The container never has it.
+  StartRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "Lets Amazon ECS start the Sagentix Comply collector: its log, and its signing key"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref AWS::AccountId }
+              ArnLike: { "aws:SourceArn": !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*" }
+      Policies:
+        - PolicyName: log-and-signing-key
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Log.Arn
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref SigningKey
+
+  ScheduleRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: "Lets EventBridge Scheduler start the Sagentix Comply collector once a day"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref AWS::AccountId
+                "aws:SourceArn": !GetAtt ScheduleGroup.Arn
+      Policies:
+        - PolicyName: start-this-task-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Ref Task
+                Condition:
+                  ArnEquals: { "ecs:cluster": !GetAtt Cluster.Arn }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt ReadRole.Arn, !GetAtt StartRole.Arn]
+                Condition:
+                  StringEquals: { "iam:PassedToService": ecs-tasks.amazonaws.com }
+
+  # ── The signing key ──────────────────────────────────────────────────────────────────────────────────────
+  # Created empty: you put the key in it (README.md, step 4). The template, its parameters and its history never hold it.
+  SigningKey:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: "Private key (PEM) with which the Sagentix Comply collector signs what it sends. It opens nothing in this account."
+
+  # ── Where it runs ────────────────────────────────────────────────────────────────────────────────────────
+  Log:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: !Ref LogRetentionDays
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      # Off: for a task of about a minute a day it shows nothing the log does not, and it makes a log group outside this
+      # stack, which stays, and is billed, after the stack is deleted (seen on a live run, 2026-12-14).
+      ClusterSettings:
+        - { Name: containerInsights, Value: disabled }
+
+  # HTTPS out, nothing in. A security group cannot stop a task reaching its DNS resolver or its credentials endpoint
+  # (docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html, read 2026-12-14), so neither needs a rule.
+  # Trivy's AWS-0104 (any address outbound) is accepted on the two rules below (Stéphane, 2026-12-14): the AWS APIs of every region
+  # read, the image registry and Sagentix Comply have no short, fixed list of addresses. Only port 443 is open. To hold
+  # the task to named hosts, put it behind your own egress firewall or proxy.
+  OutboundOnly:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: "Sagentix Comply collector: HTTPS out, nothing in"
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        #trivy:ignore:AWS-0104
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: "AWS APIs, Sagentix Comply and the image registry" }
+        #trivy:ignore:AWS-0104
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIpv6: "::/0", Description: "The same over IPv6" }
+
+  # Trivy's AWS-0035 (accepted, Stéphane, 2026-12-14) asks for encryption in transit on Elastic File System (EFS)
+  # volumes. This task has none: its two
+  # volumes are empty folders on the task's own disk, which AWS encrypts (fargate-task-storage.html, read 2026-12-14).
+  #trivy:ignore:AWS-0035
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Sub "${AWS::StackName}-collector"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "512"
+      Memory: "1024"
+      RuntimePlatform: { OperatingSystemFamily: LINUX, CpuArchitecture: X86_64 }
+      TaskRoleArn: !GetAtt ReadRole.Arn
+      ExecutionRoleArn: !GetAtt StartRole.Arn
+      Volumes:
+        - { Name: out }
+        - { Name: tmp }
+      ContainerDefinitions:
+        - Name: collector
+          Image: !Ref CollectorImage
+          Essential: true
+          User: "10001:10001"
+          ReadonlyRootFilesystem: true
+          LinuxParameters:
+            InitProcessEnabled: true
+            Capabilities: { Drop: [ALL] }
+          # The only two folders it can write, gone when the task ends.
+          MountPoints:
+            - { SourceVolume: out, ContainerPath: /out, ReadOnly: false }
+            - { SourceVolume: tmp, ContainerPath: /tmp, ReadOnly: false }
+          WorkingDirectory: /out
+          Environment:
+            - { Name: HOME, Value: /tmp }
+          Secrets:
+            - { Name: SAGENTIX_COLLECTOR_KEY, ValueFrom: !Ref SigningKey }
+          Command:
+            - run
+            - --source
+            - aws
+            - --endpoint
+            - !Ref Endpoint
+            - --key-id
+            - !Ref KeyId
+            - !Sub
+              - "--aws-regions=${R}"
+              - { R: !If [NamedRegions, !Ref Regions, !Ref AWS::Region] }
+            - !Sub "--aws-environment-tag=${EnvironmentTag}"
+            - !If [NamedEnvironments, !Sub "--aws-environments=${Environments}", !Ref AWS::NoValue]
+            - !If [WholeOrganization, !Sub "--aws-org-role=${OrganizationRoleName}", !Ref AWS::NoValue]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref Log
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: run
+
+  # ── When ─────────────────────────────────────────────────────────────────────────────────────────────────
+  ScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub "${AWS::StackName}-collector"
+
+  Daily:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Description: "Runs the Sagentix Comply collector"
+      GroupName: !Ref ScheduleGroup
+      ScheduleExpression: !Ref ScheduleExpression
+      ScheduleExpressionTimezone: !Ref ScheduleTimezone
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt ScheduleRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref Task
+          LaunchType: FARGATE
+          PlatformVersion: LATEST
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              Subnets: !Ref SubnetIds
+              SecurityGroups: [!GetAtt OutboundOnly.GroupId]
+              AssignPublicIp: !Ref AssignPublicIp
+
+Outputs:
+  SigningKeySecret:
+    Description: "The secret that waits for the collector's private key"
+    Value: !Ref SigningKey
+  ReadRoleArn:
+    Description: "The collector's read-only role. Give it to member-role.yaml to read the rest of the organization."
+    Value: !GetAtt ReadRole.Arn
+  LogGroup:
+    Description: "The collector's own log"
+    Value: !Ref Log
+  RunNow:
+    Description: "Starts one run now, from AWS CloudShell"
+    Value: !Sub
+      - "aws ecs run-task --region ${AWS::Region} --cluster ${Cluster} --task-definition ${Task} --launch-type FARGATE --network-configuration 'awsvpcConfiguration={subnets=[${S}],securityGroups=[${OutboundOnly.GroupId}],assignPublicIp=${AssignPublicIp}}'"
+      - { S: !Join [",", !Ref SubnetIds] }

@@ -1,0 +1,27 @@
+{
+ "source": "slack",
+ "title": "Slack (Web API, a workspace admin's user token with read scopes)",
+ "readScopes": [
+  "A Slack app installed by a workspace admin, user token scopes users:read, users:read.email, channels:read and groups:read; never the admin scope"
+ ],
+ "checks": [
+  {
+   "id": "slack.members_2fa",
+   "title": "Every Slack member has two-factor authentication on",
+   "scope": "has_2fa on each member who is not deactivated, a bot or an app. Skipped with --slack-sso, when the identity provider holds the second factor.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "slack.admins_limited",
+   "title": "At most --slack-max-admins members are workspace owners or admins",
+   "scope": "is_owner or is_admin on each member who is not deactivated, a bot or an app.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "slack.external_channels_approved",
+   "title": "Every Slack channel the collector sees that is shared with another organization is named as approved",
+   "scope": "Public and private channels the token's user can see with is_ext_shared or is_pending_ext_shared, against --slack-external-channel.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

@@ -1,0 +1,45 @@
+{
+ "source": "duo",
+ "title": "Cisco Duo (Admin API, an application with read permissions only, v5 signing)",
+ "readScopes": [
+  "An Admin API application with Grant resource - Read and Grant administrators - Read only; never Grant settings, which can also change settings (https://duo.com/docs/adminapi)"
+ ],
+ "checks": [
+  {
+   "id": "duo.new_users_must_enroll",
+   "title": "No Duo policy lets a user who has not enrolled in without a second factor",
+   "scope": "new_user.new_user_behavior on the global policy and every custom one (a custom policy that leaves the section out takes the global value); no-mfa fails.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "duo.mfa_not_bypassed_by_policy",
+   "title": "No Duo policy skips the second factor",
+   "scope": "authentication_policy.user_auth_behavior on every policy, the global value standing in where a custom one leaves it out; bypass fails.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "duo.no_bypass_users",
+   "title": "No Duo user or group is in bypass status",
+   "scope": "Each user's status and each group's status (a group in bypass puts its members in bypass, and the user record does not show it).",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "duo.active_users_enrolled",
+   "title": "Every active Duo user has a second factor enrolled",
+   "scope": "is_enrolled on each user whose status is active.",
+   "evidenceType": "Report"
+  },
+  {
+   "id": "duo.owners_limited",
+   "title": "At most --duo-max-owners Duo administrators hold the Owner role",
+   "scope": "role_id owner among administrators not disabled or expired. Skipped when the plan has no administrative roles.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "duo.trusted_endpoints_required",
+   "title": "Duo's global policy lets in only trusted endpoints",
+   "scope": "Judged only when --duo-require-trusted-endpoints is given: trusted_endpoints.trusted_endpoint_checking require-trusted on the global policy.",
+   "evidenceType": "Configuration"
+  }
+ ]
+}

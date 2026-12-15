@@ -172,6 +172,228 @@
    "title": "At least one S3 bucket is versioned and keeps objects under an Object Lock retention",
    "scope": "Account-level: a bucket with ObjectLockEnabled, a DefaultRetention rule (mode and days or years) and versioning Enabled (s3:GetBucketObjectLockConfiguration, s3:GetBucketVersioning, both in SecurityAudit). Which bucket holds backups or logs is not judged; the detail names the locked ones. Sources: docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html and API_GetBucketVersioning.html (read 2026-11-30).",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.identity_center_session_length",
+   "title": "Each IAM Identity Center permission set ends its session within 8 hours",
+   "scope": "Permission sets of the Identity Center instance the account can read (the management account's or a delegated administrator's), in the regions given; --aws-session-max-hours changes the limit, and no value means AWS's default of 1 hour. AWS: do not set the session longer than is needed to perform the role (docs.aws.amazon.com/singlesignon/latest/userguide/howtosessionduration.html (read 2026-12-14)). Identity Center's MFA settings, identity source and access-portal session are in no public API: show them with a screenshot.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cognito_mfa_required",
+   "title": "Each Cognito user pool requires MFA for password sign-in",
+   "scope": "DescribeUserPool MfaConfiguration ON, for each user pool in the regions given; OPTIONAL fails. A pool that also signs people in with a one-time code by e-mail or text is skipped, since Cognito cannot require MFA there (docs.aws.amazon.com/cognito/latest/developerguide/user-pool-settings-mfa.html (read 2026-12-14)). People who come through an outside identity provider answer to that provider.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cognito_password_policy",
+   "title": "Each Cognito user pool requires passwords of 14 characters, with temporary ones valid 7 days or less",
+   "scope": "DescribeUserPool PasswordPolicy MinimumLength and TemporaryPasswordValidityDays (docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_PasswordPolicyType.html (read 2026-12-14)). Character classes are not judged: length is what counts.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cognito_threat_protection",
+   "title": "Each Cognito user pool has threat protection in full-function mode",
+   "scope": "DescribeUserPool AdvancedSecurityMode ENFORCED, as Security Hub CSPM Cognito.1 (docs.aws.amazon.com/securityhub/latest/userguide/cognito-controls.html (read 2026-12-14)). It needs the Plus feature plan. What the mode does at each risk level is not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cognito_deletion_protection",
+   "title": "Each Cognito user pool has deletion protection on",
+   "scope": "DescribeUserPool DeletionProtection ACTIVE, as Security Hub CSPM Cognito.6 (docs.aws.amazon.com/securityhub/latest/userguide/cognito-controls.html (read 2026-12-14)).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cognito_client_tokens",
+   "title": "Each Cognito app client keeps Cognito's default token lifetimes or shorter, and can revoke tokens",
+   "scope": "DescribeUserPoolClient: access and ID tokens of 60 minutes or less, refresh tokens of 30 days or less, EnableTokenRevocation true (docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_UserPoolClientType.html (read 2026-12-14)). The reply can hold the client's secret; the collector reads the fields named here and drops the rest.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_not_privileged",
+   "title": "No container of an ECS task in use is privileged",
+   "scope": "Task definitions named by a service or by a running task, in the regions given: privileged not true, as Security Hub CSPM ECS.4 (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)). Scheduled tasks are seen only while they run.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_non_root_user",
+   "title": "Each Linux container of an ECS task in use names a user other than root",
+   "scope": "containerDefinitions user set, and not root or 0, as Security Hub CSPM ECS.20 (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)). A user set only inside the image is not seen, so it fails until the task definition names it too.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_readonly_root_fs",
+   "title": "Each Linux container of an ECS task in use has a read-only root file system",
+   "scope": "containerDefinitions readonlyRootFilesystem true, as Security Hub CSPM ECS.5 (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)). Volumes mounted for writing are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_host_isolation",
+   "title": "No ECS task in use shares the host's process, inter-process or network namespace",
+   "scope": "pidMode, ipcMode and networkMode other than host, as Security Hub CSPM ECS.3 and ECS.17 (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_no_plaintext_secrets",
+   "title": "No ECS task in use passes a secret as a plain-text environment variable",
+   "scope": "Environment variables whose name is one Security Hub CSPM ECS.8 lists or ends as a secret does (PASSWORD, SECRET, API_KEY, ACCESS_TOKEN and the like) and that hold a value (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)). Only names are reported, never values. A value that points at a mounted file or an ARN is left out. A secret under another name is not seen; Prowler's ecs_task_definitions_no_environment_secrets looks inside the values.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_logging",
+   "title": "Each container of an ECS task in use has a log driver",
+   "scope": "containerDefinitions logConfiguration.logDriver set, as Security Hub CSPM ECS.9 (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)). What the application writes and how long it is kept are not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.ecs_no_public_ip",
+   "title": "No ECS service gives its tasks a public IP address",
+   "scope": "DescribeServices assignPublicIp not ENABLED, as Security Hub CSPM ECS.2 (docs.aws.amazon.com/securityhub/latest/userguide/ecs-controls.html (read 2026-12-14)). Security groups are judged by sg_no_open_admin_ports.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.elb_https_redirect",
+   "title": "Each application load balancer redirects HTTP to HTTPS, or has no HTTP listener",
+   "scope": "Every rule of every HTTP listener must redirect to HTTPS or give a fixed response (DescribeListeners, DescribeRules; Security Hub CSPM ELB.1, docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html (read 2026-12-14)). Network and classic load balancers are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.elb_tls_policy",
+   "title": "Each load balancer's HTTPS and TLS listeners accept TLS 1.2 or later only",
+   "scope": "The protocols of each listener's security policy, read from DescribeSSLPolicies, so a policy AWS adds later is judged by what it allows (docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html (read 2026-12-14)). Ciphers and certificates are not judged; classic load balancers are not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.elb_access_logs",
+   "title": "Each application load balancer keeps access logs",
+   "scope": "access_logs.s3.enabled true, as Security Hub CSPM ELB.5 (docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html (read 2026-12-14)). Network load balancers log TLS listeners only and are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.elb_deletion_protection",
+   "title": "Each load balancer has deletion protection on",
+   "scope": "deletion_protection.enabled true for application, network and gateway load balancers, as Security Hub CSPM ELB.6, which maps to CM-3 and SC-5(2) (docs.aws.amazon.com/securityhub/latest/userguide/elb-controls.html (read 2026-12-14)).",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.route53_dnssec",
+   "title": "Each public Route 53 hosted zone is signed with DNSSEC",
+   "scope": "GetDNSSEC ServeSignature SIGNING for each public zone (docs.aws.amazon.com/Route53/latest/APIReference/API_DNSSECStatus.html (read 2026-12-14)). Whether the parent zone holds the DS record is judged by web.dnssec.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.route53_query_logging",
+   "title": "Each public Route 53 hosted zone logs DNS queries",
+   "scope": "A query logging configuration names the zone, as Security Hub CSPM Route53.2 (docs.aws.amazon.com/securityhub/latest/userguide/route53-controls.html (read 2026-12-14)). Private zones are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.route53_domain_lock",
+   "title": "Each domain registered with Route 53 has its transfer lock on",
+   "scope": "ListDomains TransferLock. Every generic ending supports the lock and many country endings do (docs.aws.amazon.com/Route53/latest/DeveloperGuide/domain-lock.html (read 2026-12-14)), so an unlocked country domain is skipped for a person to check. The contacts' details are never requested.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.route53_domain_renewal",
+   "title": "Each domain registered with Route 53 renews by itself",
+   "scope": "ListDomains AutoRenew (docs.aws.amazon.com/Route53/latest/APIReference/API_domains_ListDomains.html (read 2026-12-14)). A domain that lapses takes the service and its mail with it. Whether the payment method is valid is not seen.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cfn_termination_protection",
+   "title": "Each CloudFormation stack has termination protection on",
+   "scope": "DescribeStacks EnableTerminationProtection on each root stack, as Security Hub CSPM CloudFormation.3 (docs.aws.amazon.com/securityhub/latest/userguide/cloudformation-controls.html (read 2026-12-14)); a nested stack follows its root.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.cfn_no_drift",
+   "title": "Each CloudFormation stack was checked for drift within 90 days and matches its template",
+   "scope": "DescribeStacks DriftInformation: IN_SYNC, with a last check within --aws-drift-max-days (default 90). The collector never starts a drift detection, so a stack nobody has checked fails (docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/using-cfn-stack-drift.html (read 2026-12-14)). Resource types that do not support drift detection are not seen.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.workspaces_encrypted",
+   "title": "Each Amazon WorkSpace has its root and user volumes encrypted",
+   "scope": "RootVolumeEncryptionEnabled and UserVolumeEncryptionEnabled, as Security Hub CSPM WorkSpaces.1 and WorkSpaces.2 (docs.aws.amazon.com/securityhub/latest/userguide/workspaces-controls.html (read 2026-12-14)). The user's name in the reply is dropped.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.workspaces_ip_restricted",
+   "title": "Each WorkSpaces directory limits the addresses people may connect from",
+   "scope": "At least one IP access control group on the directory; the default group lets people in from anywhere (docs.aws.amazon.com/workspaces/latest/adminguide/amazon-workspaces-ip-access-control-groups.html (read 2026-12-14)). The addresses the group allows are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.workspaces_second_factor",
+   "title": "No WorkSpaces directory relies on the directory password alone",
+   "scope": "SAML 2.0 sign-in ENABLED with no password fallback, RADIUS multi-factor authentication Completed, or sign-in through IAM Identity Center (docs.aws.amazon.com/workspaces/latest/api/API_SamlProperties.html and docs.aws.amazon.com/directoryservice/latest/devguide/API_DirectoryDescription.html (read 2026-12-14)). With SAML the second factor is asked by the identity provider, whose own checks show it. The RADIUS settings can hold a shared secret; only the status is read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.workspaces_maintenance",
+   "title": "Each WorkSpaces directory keeps maintenance mode on",
+   "scope": "EnableMaintenanceMode, which starts stopped WorkSpaces once a month to install updates (docs.aws.amazon.com/workspaces/latest/adminguide/workspace-maintenance.html (read 2026-12-14)). Whether each WorkSpace is up to date is not read.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.rds_deletion_protection",
+   "title": "Each RDS DB instance and Aurora cluster has deletion protection on",
+   "scope": "DeletionProtection on the instance, or on the cluster for its members, as Security Hub CSPM RDS.7 and RDS.8 (docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html (read 2026-12-14)). Neptune and DocumentDB are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.rds_minor_upgrades",
+   "title": "Each RDS DB instance installs minor engine versions by itself",
+   "scope": "AutoMinorVersionUpgrade true, as Security Hub CSPM RDS.13 (docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html (read 2026-12-14)). Major versions and end of support are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.rds_password_managed",
+   "title": "Each RDS database uses IAM authentication, or has RDS keep and rotate its master password",
+   "scope": "IAMDatabaseAuthenticationEnabled, or a MasterUserSecret that RDS keeps in Secrets Manager and rotates every seven days by default (docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html (read 2026-12-14)). Other database users' passwords are not seen; a read replica follows its source.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.rds_tls_required",
+   "title": "Each RDS database refuses a connection without TLS",
+   "scope": "require_secure_transport for MySQL, MariaDB and Aurora MySQL, rds.force_ssl for PostgreSQL, Aurora PostgreSQL and SQL Server, in the instance's or cluster's parameter group; a parameter not set takes the engine's documented default, and a group still waiting for a reboot fails (docs.aws.amazon.com/AmazonRDS/latest/UserGuide/mysql-ssl-connections.require-ssl.html and PostgreSQL.Concepts.General.SSL.html (read 2026-12-14)). Oracle and Db2 set it elsewhere and are not judged.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.rds_multi_az",
+   "title": "Each production RDS DB instance has a standby in a second Availability Zone",
+   "scope": "MultiAZ true, as Security Hub CSPM RDS.5, which maps to CP-10, CP-6(2) and SC-36 (docs.aws.amazon.com/securityhub/latest/userguide/rds-controls.html (read 2026-12-14)). An instance named as staging or test is skipped; so are read replicas and cluster members.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.alarm_root_use",
+   "title": "An alarm that reaches somebody watches use of the root user",
+   "scope": "A multi-region CloudTrail trail of this account is logging every management event to CloudWatch Logs, a metric filter matches root use, an alarm watches its metric, and its action is on and tells a person: an SNS topic with a confirmed subscription, an OpsItem or an incident response plan (Security Hub CSPM CloudWatch.1, docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html (read 2026-12-14)). The filter's wording may differ from AWS's; a filter with one more condition does not count. An alert raised by another tool (EventBridge, GuardDuty, a SIEM) is not seen: show it with a file.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.alarm_iam_changes",
+   "title": "An alarm that reaches somebody watches changes to IAM policies",
+   "scope": "As alarm_root_use, for the 16 IAM policy events of Security Hub CSPM CloudWatch.4 (docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html (read 2026-12-14)); all 16 must be named.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.alarm_signin_failures",
+   "title": "An alarm that reaches somebody watches failed console sign-ins",
+   "scope": "As alarm_root_use, for failed console sign-ins (Security Hub CSPM CloudWatch.6, docs.aws.amazon.com/securityhub/latest/userguide/cloudwatch-controls.html (read 2026-12-14)). Sign-ins refused by an outside identity provider never reach CloudTrail.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.prod_own_account",
+   "title": "Production runs in an AWS account of its own",
+   "scope": "Judged only where the client named environments (--aws-environments, or an Environment tag on accounts or resources): fails when one account holds production beside staging or test. AWS recommends separate accounts for separate environments (docs.aws.amazon.com/wellarchitected/latest/security-pillar/sec_securely_operate_multi_accounts.html (read 2026-12-14)). Resources with no tag are not counted; tags that cannot be read give skipped.",
+   "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.prod_snapshots_stay",
+   "title": "No snapshot of a production database is shared with a non-production account or made public",
+   "scope": "The restore attribute of each manual RDS snapshot and cluster snapshot of a production database, up to 200 a region, against the accounts named as staging or test (docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBSnapshotAttributes.html (read 2026-12-14)). An account nobody named, or named with another word (a backup account), gives skipped. Copies made another way (a dump, replication, an export) are not seen.",
+   "evidenceType": "Configuration"
   }
  ]
 }

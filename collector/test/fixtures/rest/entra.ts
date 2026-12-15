@@ -48,8 +48,11 @@ export function strong(): Routes {
 export const C: Contract = {
   source: entra, clientKey: "entra", base: GRAPH_BASE, prefix: "entra", strong,
   env: { ENTRA_TENANT_ID: TENANT, ENTRA_CLIENT_ID: "app", ENTRA_CLIENT_SECRET: "x" },
+  opts: { "entra-avd": true },
   rateLimited: { path: "/policies/authorizationPolicy", check: "guest_invites_restricted" },
   fails: {
+    // Neither policy reaches the Azure Virtual Desktop app with MFA: the device one grants compliantDevice OR domainJoinedDevice.
+    ca_avd_mfa: { "/identity/conditionalAccess/policies": page([caLegacy, caDevice]) },
     mfa_registered: { [REG2.slice(GRAPH_BASE.length)]: page([{ id: "u2", isMfaRegistered: false, methodsRegistered: [] }]) },
     admins_phishing_resistant: { "/reports/authenticationMethods/userRegistrationDetails": page([{ id: "u1", isAdmin: true, isMfaRegistered: true, methodsRegistered: ["mobilePhone"] }]) },
     ca_mfa_all_users: { "/identity/conditionalAccess/policies": page([{ ...caMfa, state: "enabledForReportingButNotEnforced" }, caLegacy, caRisk]) },

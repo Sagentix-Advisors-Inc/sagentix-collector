@@ -48,7 +48,7 @@ export interface HrisOptions {
 /** The common options every HR source takes, under its own prefix (--bamboohr-idp, --rippling-idp, ...). */
 export function hrisOptionSpecs(p: string) {
   return {
-    [`${p}-idp`]: { type: "string" as const, help: "identity provider to join leavers with: okta, entra, google_workspace or jumpcloud (its own variables are used)" },
+    [`${p}-idp`]: { type: "string" as const, help: "identity provider to join leavers with: okta, entra, google_workspace, jumpcloud, atlassian or slack, or several, comma-separated (its own variables are used)" },
     [`${p}-since`]: { type: "string" as const, help: `start of the period, YYYY-MM-DD (default ${HRIS_DEFAULTS.periodDays} days ago)` },
     [`${p}-access-hours`]: { type: "string" as const, help: `hours after a last day by which access must be gone (default ${HRIS_DEFAULTS.accessHours})` },
     [`${p}-training-days`]: { type: "string" as const, help: `days after a start date by which training must be done (default ${HRIS_DEFAULTS.trainingDays}); reads --training-csv` },
@@ -101,10 +101,16 @@ export async function hrisChecks(prefix: string, resource: string, people: Perso
   const leavers = people.filter((p) => inPeriod(p.left, o, now));
   if (!leavers.length) add("leaver_access_removed", resource, "skipped", `no employment ended ${period}; nothing to judge`);
   else {
-    const d: Directory | string = dir ?? (o.idp ? directoryFor(o.idp, ctx) : `no identity provider named (--${prefix}-idp okta|entra|google_workspace|jumpcloud)`);
+    const names = (o.idp ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    const several = !dir && names.length > 1;
+    for (const name of several ? names : [o.idp]) await judgeLeavers(name, several);
+  }
+  async function judgeLeavers(idp: string | undefined, several: boolean) {
+    const d: Directory | string = dir ?? (idp ? directoryFor(idp, ctx) : `no identity provider named (--${prefix}-idp okta|entra|google_workspace|jumpcloud|atlassian|slack)`);
     let looked = 0;
     for (const p of leavers) {
-      const res = `${who(p)} left ${p.left}`;
+      // One result per person and system when several are named, so the report says where access is still open.
+      const res = `${who(p)} left ${p.left}${several ? ` (${idp})` : ""}`;
       if (typeof d === "string") { add("leaver_access_removed", res, "skipped", `access not checked: ${d}`); continue; }
       if (!p.email) { add("leaver_access_removed", res, "skipped", "no work email in the HR record, so no account could be looked up"); continue; }
       if (looked++ >= o.maxLookups) { add("leaver_access_removed", res, "skipped", `not looked up: at most ${o.maxLookups} leavers are looked up in one run`); continue; }

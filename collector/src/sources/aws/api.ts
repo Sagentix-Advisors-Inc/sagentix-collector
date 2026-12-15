@@ -1,9 +1,11 @@
 // AWS client for the collector: SigV4-signed HTTPS calls with Node's fetch, no SDK. Three wire
 // protocols are used, each a read action only:
-//   query  (IAM, EC2, RDS, STS)               GET  ?Action=<Get|List|Describe…>&Version=…   XML reply
-//   json   (CloudTrail, Config, KMS, SSM)     POST x-amz-target: <Service>.<Get|List|Describe…>  JSON reply
+//   query  (IAM, EC2, RDS, STS, ELB,          GET  ?Action=<Get|List|Describe…>&Version=…   XML reply
+//           CloudFormation, CloudWatch, SNS)
+//   json   (CloudTrail, Config, KMS, SSM,     POST x-amz-target: <Service>.<Get|List|Describe…>  JSON reply
+//           ECS, Cognito, Organizations and the others in JSON_TARGET)
 //   rest   (GuardDuty, Security Hub, Backup,  GET  <path>                                  JSON or XML reply
-//           Access Analyzer, S3, S3 Control)
+//           Access Analyzer, S3, S3 Control, Route 53)
 // The client refuses any action whose name does not start with Get, List or Describe, apart from
 // GenerateCredentialReport (it makes IAM build the credential report the collector then reads) and
 // the two STS calls that obtain the read-only role's session.
@@ -34,6 +36,8 @@ export interface AwsTransport {
   sleep?: (ms: number) => Promise<void>;
   /** The backoff jitter's randomness (default Math.random); tests pass a fixed one. */
   random?: () => number;
+  /** The same transport under another role's session (--aws-org-role); the real one builds a new signer instead. */
+  as?: (creds: Credentials) => AwsTransport;
 }
 
 export const READ_ACTION = /^(Get|List|Describe)[A-Za-z]+$/;
@@ -72,7 +76,12 @@ export const AWS_SECRET_ENVS = ["AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "A
  *   1. AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY (+ AWS_SESSION_TOKEN): what
  *      aws-actions/configure-aws-credentials exports after assuming the role through GitHub OIDC.
  *   2. AWS_ROLE_ARN + AWS_WEB_IDENTITY_TOKEN_FILE: STS AssumeRoleWithWebIdentity (unsigned).
- * Shared config profiles, SSO and the EC2/ECS metadata endpoints are not read.
+ *   3. AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: the task role of the Amazon ECS task the collector runs in
+ *      (deploy/aws/). "The agent populates the environment variable AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", and the
+ *      credentials answer at 169.254.170.2 with AccessKeyId, SecretAccessKey and Token (docs.aws.amazon.com/AmazonECS/
+ *      latest/developerguide/security-iam-roles.html, read 2026-12-14). The host is fixed here, so the variable can only
+ *      choose a path on it.
+ * Shared config profiles, SSO and the EC2 instance metadata endpoint are not read.
  */
 export async function envCredentials(env: NodeJS.ProcessEnv, region: string, fetchFn: typeof fetch = fetch): Promise<Credentials | { error: string } | null> {
   if (env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) {
@@ -86,7 +95,22 @@ export async function envCredentials(env: NodeJS.ProcessEnv, region: string, fet
     const body = await res.text();
     return credsFromSts(res.status, body) ?? { error: `AssumeRoleWithWebIdentity failed: HTTP ${res.status} ${errorOf({ status: res.status, headers: {}, body }).code}` };
   }
+  if (env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI) return taskRoleCredentials(env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI, fetchFn);
   return null;
+}
+
+/** The fixed address of the Amazon ECS credentials endpoint (security-iam-roles.html, read 2026-12-14). */
+export const ECS_CREDENTIALS_HOST = "http://169.254.170.2";
+
+async function taskRoleCredentials(relativeUri: string, fetchFn: typeof fetch): Promise<Credentials | { error: string }> {
+  if (!/^\/[A-Za-z0-9/_.~-]+$/.test(relativeUri)) return { error: "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI is not a path" };
+  try {
+    const res = await fetchFn(`${ECS_CREDENTIALS_HOST}${relativeUri}`, { method: "GET", redirect: "error" });
+    const o = res.status === 200 ? JSON.parse(await res.text()) as unknown : undefined;
+    const id = isObj(o) ? str(o.AccessKeyId) : undefined, secret = isObj(o) ? str(o.SecretAccessKey) : undefined;
+    if (isObj(o) && id && secret) return { accessKeyId: id, secretAccessKey: secret, sessionToken: str(o.Token) };
+    return { error: `the ECS task role gave no credentials: HTTP ${res.status}` };
+  } catch (e) { return { error: `the ECS task role's credentials endpoint did not answer (${(e as Error).name})` }; }
 }
 
 function credsFromSts(status: number, body: string): Credentials | undefined {
@@ -122,6 +146,17 @@ const JSON_TARGET: Record<string, string> = {
   // AWS Systems Manager API Reference, ListResourceComplianceSummaries sample request (read 2026-10-26):
   // "X-Amz-Target: AmazonSSM.ListResourceComplianceSummaries", Content-Type application/x-amz-json-1.1.
   ssm: "AmazonSSM",
+  // The prefixes below are the sample requests' own X-Amz-Target values (each service's API Reference) or, where a page
+  // shows no sample, the targetPrefix of AWS's published service model (botocore 1.43.93), all read 2026-12-14.
+  ecs: "AmazonEC2ContainerServiceV20141113",
+  "cognito-idp": "AWSCognitoIdentityProviderService",
+  sso: "SWBExternalService",
+  organizations: "AWSOrganizationsV20161128",
+  workspaces: "WorkspacesService",
+  ds: "DirectoryService_20150416",
+  logs: "Logs_20140328",
+  route53domains: "Route53Domains_v20140515",
+  tagging: "ResourceGroupsTaggingAPI_20170126",
 };
 
 export function jsonReq(service: keyof typeof JSON_TARGET | string, region: string, action: string, payload: unknown): AwsRequest {

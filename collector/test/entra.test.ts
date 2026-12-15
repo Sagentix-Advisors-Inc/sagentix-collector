@@ -288,3 +288,13 @@ test("entra: a guest with no MFA method passes mfa_registered only while Conditi
   assert.equal(m.result, "fail");
   assert.match(m.detail, /1 member\(s\) not \(u2\)|1 member\(s\) not.*u2/);
 });
+
+test("entra.ca_avd_mfa: a policy that excludes the app, applies to nobody, or asks MFA only under a condition is not enough", async () => {
+  const AVD = "9cdead84-a844-4324-93f2-b2e6bb768d07";
+  const avdPol = (over: Record<string, unknown>) => ({ ...caMfa, id: "avd", conditions: { users: { includeGroups: ["g-avd"] }, applications: { includeApplications: [AVD] }, ...over } });
+  const result = async (p: unknown) => (await runWith(C, fakeRest(C.base, { ...strong(), "/identity/conditionalAccess/policies": page([p]) }))).find((r) => r.check === "entra.ca_avd_mfa")!.result;
+  assert.equal(await result(avdPol({})), "pass");
+  assert.equal(await result({ ...caMfa, conditions: { ...caMfa.conditions, applications: { includeApplications: ["All"], excludeApplications: [AVD] } } }), "fail");
+  assert.equal(await result(avdPol({ users: { includeUsers: ["None"] } })), "fail");
+  assert.equal(await result(avdPol({ locations: { includeLocations: ["All"], excludeLocations: ["AllTrusted"] } })), "fail");
+});
