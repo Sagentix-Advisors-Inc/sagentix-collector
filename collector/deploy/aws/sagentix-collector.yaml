@@ -83,7 +83,8 @@ Parameters:
     Description: "An IANA time zone name."
   CollectorImage:
     Type: String
-    # No default until a stable release reads an ECS task's role (0.7.0): collector/RELEASING.md, "The AWS deployment kit".
+    # The stable release's image, by digest (0.7.0, stable 2026-12-15); moved at each stable release: collector/RELEASING.md, "The AWS deployment kit".
+    Default: "ghcr.io/sagentix-advisors-inc/sagentix-collector-runner@sha256:ec3989b8a8a28661999b4d645468e50ed88aaff633a20e5b8cb4a8112971a6a6"
     AllowedPattern: "^ghcr\\.io/sagentix-advisors-inc/sagentix-collector-runner(:[0-9.]+)?@sha256:[0-9a-f]{64}$"
     Description: "The signed image, named by its digest so that it cannot change under you. Version 0.7.0 or later; Sagentix Comply shows it on the collector's set-up page."
   LogRetentionDays:
