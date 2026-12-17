@@ -23,7 +23,8 @@ test("google_workspace: users are read across nextPageToken pages; suspended use
 test("google_workspace: failing details carry Google user ids, never addresses", async () => {
   const rs = await runWith(C, fakeRest(ADMIN_BASE, { ...strong(), ...C.fails.two_step_enrolled }));
   assert.match(of(rs, "google_workspace.two_step_enrolled")[0].detail, /\(2\)/);
-  assert.doesNotMatch(JSON.stringify(rs), /@example\.com/);
+  // The account list (google_workspace.accounts, P17-b) carries addresses by design; no other text does.
+  assert.doesNotMatch(JSON.stringify(rs.map(({ population: _, ...r }) => r)), /@example\.com/);
 });
 
 test("google_workspace: a 403 rateLimitExceeded is retried, a plain 403 is not", async () => {

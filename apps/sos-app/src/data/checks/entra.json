@@ -99,6 +99,12 @@
    "title": "Conditional Access requires MFA for Azure Virtual Desktop",
    "scope": "Judged only with --entra-avd: an enabled policy whose applications include Azure Virtual Desktop (9cdead84-a844-4324-93f2-b2e6bb768d07) or All, requiring MFA or an authentication strength. Whether Windows Cloud Login is also covered is said in the detail.",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "entra.accounts",
+   "title": "Entra ID accounts are listed in full for the access review",
+   "scope": "Every user of the tenant, members and guests (User.Read.All), sent as a list into the client's own tenant for Reviews: object id, mail or user principal name, display name, enabled or disabled, guest marked as a role, the directory roles assigned at tenant scope by name (RoleManagement.Read.Directory), and the day of the last successful sign-in (AuditLog.Read.All, Entra ID P1 or P2). Roles given through a group, or only eligible through Privileged Identity Management, are not listed. Passes when every page was read; skipped with --no-account-lists.",
+   "evidenceType": "Report"
   }
  ]
 }

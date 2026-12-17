@@ -33,8 +33,12 @@ test("gusto: a strong company passes every check it can judge, and nothing perso
   for (const r of rs) assert.equal(r.result, "pass", `${r.check} [${r.resource}]: ${r.detail}`);
   assert.deepEqual(of(rs, "gusto.leaver_access_removed").map((r) => r.resource), [`gusto company ${COMPANY} employee emp-3 left 2026-09-30`]);
   assert.match(of(rs, "gusto.termination_recorded")[0].detail, /2 terminated employee\(s\), 1 of them since 2025-10-15: 0 without/);
-  const all = JSON.stringify(rs);
+  // The people list (P17-b) carries work emails only: never a name, a personal email or a birth date.
+  const all = JSON.stringify(rs.map(({ population: _, ...r }) => r));
   for (const s of ["Dana", "Fay", "personal.example", "1980-04-02", "acme.example", GUSTO_TOKEN]) assert.ok(!all.includes(s), `${s} leaked`);
+  const list = JSON.stringify(of(rs, "gusto.people")[0].population);
+  assert.match(list, /acme\.example/);
+  for (const s of ["Dana", "Fay", "personal.example", "1980-04-02", GUSTO_TOKEN]) assert.ok(!list.includes(s), `${s} in the people list`);
 });
 
 test("gusto: the client sends GET with a bearer token and the API version, to production or the demo host only", async () => {

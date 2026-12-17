@@ -48,6 +48,12 @@
    "title": "Every terminated employee has a last day on record",
    "scope": "Every Gusto employee marked terminated has a termination with an effective date (from the employee list, or GET /v1/employees/{uuid}/terminations with employments:read when the list carries none), so the leaver check can time access removal against it.",
    "evidenceType": "Report"
+  },
+  {
+   "id": "gusto.people",
+   "title": "Gusto people are listed in full for the access review",
+   "scope": "Every Gusto employee, current and terminated (the same read, employees:read), sent as a list into the client's own tenant for Reviews, where each account is joined to its person by work email: work email, status (active, on leave or left), the manager's work email, the last day and the job title; never a name, a personal email or pay. A terminated employee is left; Gusto shows no leave status, so nobody is on leave. A person with no work email is counted and left out. Passes when every record was read; skipped with --no-account-lists.",
+   "evidenceType": "Report"
   }
  ]
 }

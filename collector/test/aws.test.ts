@@ -11,7 +11,7 @@ import type { HttpReply } from "../src/sources/shared-cloud.ts";
 import type { OptionValue, Result } from "../src/types.ts";
 import { NOW, inDays } from "./helpers.ts";
 import { ACCT, xml, json, xmlErr, ec2Err, jsonErr, report, ROOT_ROW, userRow, sgXml, perm, rdsXml, RDS_GOOD, pab, SSE, ALL_USERS, aclXml, bucket, NO_LOCK, instancesXml, patchItem, strong, keyOf, fakeAws, type Route } from "./fixtures/cloud/aws.ts";
-import { alarms, dnssec, domains, ecsService, lbAttributes, listeners, parameter, permissionSet, poolClient, restorableBy, rules, stack, tagged, taskDef, topic, userPool, workspace, wsDirectory, FORWARD } from "./fixtures/cloud/aws_services.ts";
+import { IC_USERS, MEMBER_ACCT, alarms, dnssec, domains, ecsService, lbAttributes, listeners, parameter, permissionSet, poolClient, restorableBy, rules, stack, tagged, taskDef, topic, userPool, workspace, wsDirectory, FORWARD } from "./fixtures/cloud/aws_services.ts";
 
 async function run(t: AwsTransport | null, opts: Record<string, OptionValue> = {}, env: NodeJS.ProcessEnv = {}): Promise<Result[]> {
   return aws.run({ opts, env, clients: { aws: t }, now: NOW, warn: () => {} });
@@ -88,7 +88,8 @@ const FAILS: Record<string, Record<string, Route>> = {
 };
 
 test("every check the AWS source declares has a pass and a fail case here", () => {
-  assert.deepEqual(Object.keys(FAILS).sort(), [...AWS_CHECKS].sort());
+  // aws.accounts carries a list and never fails; its cases are at the end of this file.
+  assert.deepEqual(Object.keys(FAILS).sort(), AWS_CHECKS.filter((c) => c !== "accounts").sort());
   assert.deepEqual(aws.emits, AWS_CHECKS.map((c) => `aws.${c}`));
 });
 
@@ -405,4 +406,77 @@ test("s3_object_lock_in_use: Object Lock without versioning Enabled does not cou
   assert.match(good.detail, /logs: COMPLIANCE 35 days/);
   const denied = of(await run(fakeAws({ "s3 GET /logs": bucket({ lock: xmlErr(403, "AccessDenied", "Access Denied") }) })), "s3_object_lock_in_use")[0];
   assert.equal(denied.result, "skipped");
+});
+
+// ── aws.accounts (2026-12-17): the IAM users' and Identity Center users' lists for the access review ──────────────
+
+const lines = (r: Result) => (r.population?.items ?? []).map((x) => JSON.parse(x) as Record<string, unknown>);
+const lists = (rs: Result[]) => of(rs, "accounts");
+
+test("aws.accounts: IAM users from the credential report and Identity Center users with their assignments", async () => {
+  const calls: AwsRequest[] = [];
+  const rs = lists(await run(fakeAws({}, calls)));
+  assert.deepEqual(rs.map((r) => [r.resource, r.result]), [[`aws account ${ACCT}`, "pass"], ["identity center d-9", "pass"]]);
+  const [iam, ic] = rs;
+  assert.equal(iam.population?.kind, "accounts");
+  assert.equal(iam.complete, true);
+  assert.equal(iam.population?.items.length, 2, "the root user is left out");
+  assert.deepEqual(lines(iam)[0], { id: `arn:aws:iam::${ACCT}:user/alice.smith`, name: "alice.smith", roles: [], admin: false, status: "active", lastSignIn: inDays(-5).slice(0, 10) });
+  assert.match(iam.detail, /groups and policies are not read/);
+  assert.equal(ic.population?.kind, "accounts");
+  assert.equal(ic.complete, true);
+  assert.equal(ic.population?.items.length, 2);
+  assert.deepEqual(lines(ic), [
+    { id: "john_doe", email: "john.doe@example.com", name: "John Doe", roles: [`Admin @ ${ACCT}`], admin: true, status: "active" },
+    { id: "mary_major", email: "mary.major@example.org", name: "Mary Major", roles: [`Admin @ ${MEMBER_ACCT}`], admin: true, status: "disabled" },
+  ]);
+  assert.match(ic.detail, /no last sign-in/);
+  // The credential report is read once, for the user checks and the list together.
+  assert.equal(calls.filter((c) => c.action === "GetCredentialReport").length, 1);
+  assert.deepEqual(JSON.parse(calls.find((c) => c.action === "ListUsers" && c.service === "identitystore")!.body), { IdentityStoreId: "d-9", MaxResults: 100 });
+  assert.equal(calls.find((c) => c.service === "identitystore")!.headers["x-amz-target"], "AWSIdentityStore.ListUsers");
+});
+
+test("aws.accounts: no email or name reaches a detail", async () => {
+  for (const r of lists(await run(fakeAws()))) {
+    assert.doesNotMatch(r.detail, /@|alice|john|mary|Doe|Major/i, r.detail);
+    assert.match(r.detail, /^\d+ accounts? listed for the access review/);
+  }
+});
+
+test("aws.accounts: a refused read gives skipped, never pass", async () => {
+  const iam = lists(await run(fakeAws({ "iam GetCredentialReport": xmlErr(403, "AccessDenied", "User is not authorized") })));
+  assert.equal(iam.find((r) => r.resource === `aws account ${ACCT}`)?.result, "skipped");
+  const ic = lists(await run(fakeAws({ "identitystore ListUsers": jsonErr(400, "AccessDeniedException", "You do not have sufficient access to perform this action.") })));
+  const r = ic.find((x) => x.resource === "identity center d-9")!;
+  assert.equal(r.result, "skipped");
+  assert.match(r.detail, /AccessDeniedException/);
+  assert.equal(r.population, undefined);
+  // Assignments refused: the users still travel, every line without roles, and the detail says why.
+  const noRoles = lists(await run(fakeAws({ "sso ListAccountAssignments": jsonErr(400, "AccessDeniedException", "denied") }))).find((x) => x.resource === "identity center d-9")!;
+  assert.equal(noRoles.result, "pass");
+  assert.ok(lines(noRoles).every((l) => (l.roles as string[]).length === 0 && l.admin === false));
+  assert.match(noRoles.detail, /roles are left out/);
+});
+
+test("aws.accounts: --no-account-lists sends no list", async () => {
+  const rs = lists(await run(fakeAws(), { "no-account-lists": true }));
+  assert.equal(rs.length, 2);
+  for (const r of rs) { assert.equal(r.result, "skipped"); assert.equal(r.population, undefined); assert.match(r.detail, /no-account-lists/); }
+});
+
+test("aws.accounts: one Identity Center list per instance; a member account's view of another's instance lists nothing", async () => {
+  const two = lists(await run(fakeAws(), { "aws-regions": "us-east-1,ca-central-1" }));
+  assert.equal(two.filter((r) => r.resource === "identity center d-9").length, 1);
+  const member = lists(await run(fakeAws({ "sso ListInstances": json({ Instances: [{ InstanceArn: "arn:aws:sso:::instance/ssoins-1234567890abcdef", IdentityStoreId: "d-9", OwnerAccountId: "999900001111", Status: "ACTIVE" }] }), "sso ListPermissionSets": jsonErr(400, "AccessDeniedException", "no") })));
+  assert.deepEqual(member.map((r) => r.resource), [`aws account ${ACCT}`]);
+});
+
+test("aws.accounts: assignment reads stop at the call budget and the list says it is not complete", async () => {
+  const many = Array.from({ length: 400 }, (_, i) => String(100000000000 + i));
+  const r = lists(await run(fakeAws({ "sso ListAccountsForProvisionedPermissionSet": json({ AccountIds: many }) }))).find((x) => x.resource === "identity center d-9")!;
+  assert.equal(r.result, "pass");
+  assert.equal(r.complete, false);
+  assert.match(r.detail, /cut at 300 calls/);
+  assert.equal(IC_USERS.length, r.population?.items.length);
 });

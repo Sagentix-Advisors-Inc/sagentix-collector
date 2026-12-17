@@ -37,9 +37,11 @@ export interface Result {
   population?: Population;
 }
 
-/** A list an auditor samples from: one line per record, complete only when the source read every one. */
+/** A list an auditor samples from: one line per record, complete only when the source read every one. Kinds `accounts`
+ *  and `people` (P17-b, 2026-12-17) carry an identity source's accounts and an HR system's people for sos-app's access
+ *  review, each line one JSON object (src/accounts.ts). */
 export interface Population {
-  kind: "changes" | "incidents" | "access-requests" | "maintenances" | "deployments" | "pull-requests";
+  kind: "changes" | "incidents" | "access-requests" | "maintenances" | "deployments" | "pull-requests" | "accounts" | "people";
   /** The first and last day covered (YYYY-MM-DD). */
   from: string;
   to: string;

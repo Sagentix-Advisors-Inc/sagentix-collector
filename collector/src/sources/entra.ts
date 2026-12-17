@@ -15,6 +15,24 @@
 //   GET /subscribedSkus                                            LicenseAssignment.Read.All
 //   GET /users ($select=id,accountEnabled,userType,userPrincipalName) User.Read.All
 //   GET /groups/{id}/transitiveMembers                             GroupMember.Read.All (see below)
+//   GET /roleManagement/directory/roleDefinitions                  RoleManagement.Read.Directory (entra.accounts)
+//
+// entra.accounts (soc2-iso-full P17-b, Stéphane's decision of 2026-12-17) sends the tenant's users as a list into the
+// client's own tenant for the access review (../accounts.ts), with no permission beyond those above. Pages read 2026-12-17:
+//   https://learn.microsoft.com/en-us/graph/api/user-list?view=graph-rest-1.0 (updated 2026-05-14): User.Read.All is the
+//     least-privileged permission; "When signInActivity is selected or filtered on, the maximum page size is 500";
+//     signInActivity needs AuditLog.Read.All and Entra ID P1 or P2.
+//   https://learn.microsoft.com/en-us/graph/api/resources/signinactivity?view=graph-rest-1.0 (updated 2025-07-05):
+//     lastSuccessfulSignInDateTime is "the user's most recent successful interactive or non-interactive sign-in",
+//     available from 1 December 2023 and not backfilled; it is the day sent.
+//   https://learn.microsoft.com/en-us/graph/api/rbacapplication-list-roleassignments?view=graph-rest-1.0 and
+//   .../rbacapplication-list-roledefinitions?view=graph-rest-1.0 (both updated 2025-07-23): RoleManagement.Read.Directory;
+//     an assignment names principalId, roleDefinitionId and directoryScopeId ("/" is the whole tenant); a definition
+//     names its displayName.
+// The list is the stale-accounts read itself, with displayName, mail and userPrincipalName added to its $select; without
+// P1 (signInActivity refused) the users are read again without it and the last sign-in is left out. Only active
+// assignments at tenant scope are named as roles: a role given through a group, or eligible only through Privileged
+// Identity Management, is not. admin is a role whose name ends in "Administrator"; a guest gets the role "Guest".
 //
 // users_mfa_covered, written from these pages, all read 2026-10-20 (ms.date, then the page's updated_at):
 //   https://learn.microsoft.com/en-us/graph/api/authenticationmethodsroot-list-userregistrationdetails?view=graph-rest-1.0
@@ -82,6 +100,7 @@
 
 import { readFileSync } from "node:fs";
 import type { Result, Source, SourceContext } from "../types.ts";
+import { accountsResult, listSkipped, type AccountRow } from "../accounts.ts";
 import { cachedToken, entraClientAssertion, sharedToken, tokenRequest } from "./oauth.ts";
 import { optList, odataNext, odataValues, DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead } from "./readonly_http.ts";
 
@@ -101,7 +120,7 @@ export const MAX_MEMBER_LOOKUPS = 100;
 export const ENTRA_CHECKS = [
   "mfa_registered", "admins_phishing_resistant", "ca_mfa_all_users", "ca_blocks_legacy_auth", "security_defaults",
   "global_admins_limited", "pim_no_permanent_admins", "guest_invites_restricted", "stale_accounts",
-  "audit_log_available", "risk_policies", "users_mfa_covered", "ca_compliant_device", "idle_session_timeout", "ca_avd_mfa",
+  "audit_log_available", "risk_policies", "users_mfa_covered", "ca_compliant_device", "idle_session_timeout", "ca_avd_mfa", "accounts",
 ] as const;
 type C = (typeof ENTRA_CHECKS)[number];
 
@@ -137,6 +156,8 @@ export function entraFromEnv(env: NodeJS.ProcessEnv, fetchFn: typeof fetch = fet
 
 export interface EntraOptions {
   maxGlobalAdmins: number; maxPermanentAdmins: number; staleDays: number;
+  /** The run's options, for --no-account-lists (entra.accounts). */
+  opts?: SourceContext["opts"];
   /** --entra-idle-minutes: the longest default web-session idle timeout idle_session_timeout accepts (default 60). */
   idleMinutes?: number;
   /** --entra-mfa-exempt: object ids or user principal names (any case) that users_mfa_covered does not judge. */
@@ -550,7 +571,7 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
   }
 
   // Stale accounts (signInActivity needs P1 and AuditLog.Read.All).
-  const us = await list(api, "/users?$select=id,accountEnabled,userType,createdDateTime,signInActivity&$top=500");
+  const us = await list(api, "/users?$select=id,accountEnabled,userType,createdDateTime,signInActivity,displayName,mail,userPrincipalName&$top=500");
   if ("error" in us) out.skip("stale_accounts", us.error, "users with signInActivity");
   else {
     const cutoff = now.getTime() - o.staleDays * DAY_MS;
@@ -572,6 +593,8 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
       `${stale.length} of ${live.length} enabled account(s) have not signed in successfully for ${o.staleDays} days (failed attempts do not count)${firstIds(stale)}; none allowed (--entra-stale-days)${us.truncated ? "; list truncated at 200 pages" : ""}`,
       out.resource, listRead(us));
   }
+
+  out.results.push(await entraAccounts(api, out.resource, us, o, now));
 
   // idle_session_timeout (P08, 2026-11-28): GET /policies/activityBasedTimeoutPolicies, Policy.Read.All
   // (learn.microsoft.com/graph/api/activitybasedtimeoutpolicy-list?view=graph-rest-1.0, read 2026-11-28). The resource page
@@ -613,6 +636,39 @@ export async function entraChecks(api: RestApi, tenant: string, o: EntraOptions,
   return out.results;
 }
 
+/** entra.accounts: the users read above (or again without signInActivity), with their tenant-wide directory roles. */
+async function entraAccounts(api: RestApi, resource: string, withSignIn: Listed, o: EntraOptions, now: Date): Promise<Result> {
+  const check = "entra.accounts", notes: string[] = [];
+  let us = withSignIn;
+  if ("error" in us) {
+    us = await list(api, "/users?$select=id,accountEnabled,userType,displayName,mail,userPrincipalName&$top=999");
+    if ("error" in us) return listSkipped(check, resource, `users not readable: ${why(us.error)}`, { status: us.error.status, message: why(us.error) });
+    notes.push("last sign-in not readable (signInActivity needs AuditLog.Read.All and Entra ID P1 or P2)");
+  }
+  const roleOf = new Map<string, string[]>();
+  const defs = await list(api, "/roleManagement/directory/roleDefinitions?$select=id,displayName");
+  const ras = await list(api, "/roleManagement/directory/roleAssignments?$select=principalId,roleDefinitionId,directoryScopeId");
+  if ("error" in defs || "error" in ras) notes.push(`directory roles not readable (${why("error" in ras ? ras.error : (defs as { error: HttpResponse }).error)})`);
+  else {
+    const name = new Map(defs.items.filter(isObj).map((d) => [String(d.id ?? ""), str(d.displayName) ?? String(d.id ?? "?")]));
+    for (const a of ras.items.filter(isObj)) {
+      if (a.directoryScopeId !== "/") continue;
+      const p = String(a.principalId ?? ""), r = name.get(String(a.roleDefinitionId ?? "")) ?? String(a.roleDefinitionId ?? "?");
+      roleOf.set(p, [...(roleOf.get(p) ?? []), r]);
+    }
+    if (ras.truncated || defs.truncated) notes.push("role assignments cut short");
+  }
+  const rows: AccountRow[] = us.items.filter(isObj).map((u) => {
+    const id = String(u.id ?? ""), roles = [...(roleOf.get(id) ?? []), ...(u.userType === "Guest" ? ["Guest"] : [])];
+    const s = isObj(u.signInActivity) ? u.signInActivity : {};
+    return { id, email: str(u.mail) ?? str(u.userPrincipalName), name: str(u.displayName), roles, admin: roles.some((r) => /administrator$/i.test(r)),
+      status: u.accountEnabled === false ? "disabled" : "active", lastSignIn: str(s.lastSuccessfulSignInDateTime) };
+  });
+  // Accounts sent without their roles are not a whole list: the review could not see who administers the tenant.
+  const rolesWhole = !("error" in defs) && !("error" in ras) && !defs.truncated && !ras.truncated;
+  return accountsResult(check, resource, rows, { ...listRead(us), complete: !us.truncated && rolesWhole }, { opts: o.opts ?? {}, now }, notes.join("; "));
+}
+
 export const entra: Source = {
   name: "entra",
   options: {
@@ -642,6 +698,7 @@ export const entra: Source = {
       idleMinutes: intOpt(ctx.opts["entra-idle-minutes"], DEFAULTS.idleMinutes),
       mfaExempt: listOpt(ctx.opts["entra-mfa-exempt"]),
       avd: ctx.opts["entra-avd"] === true,
+      opts: ctx.opts,
     };
     return redact(await entraChecks(api, tenant, o, ctx.now), [ctx.env[ENTRA_ENV.secret]]);
   },

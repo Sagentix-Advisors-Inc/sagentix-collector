@@ -98,9 +98,12 @@ test("bamboohr.leaver_access_removed: one result per leaver of the period, joine
   assert.deepEqual(l.map((r) => [r.resource, r.result]), [["bamboohr acme employee 3 left 2026-09-30", "pass"], ["bamboohr acme employee 4 left 2026-10-10", "fail"]]);
   assert.match(l[0].detail, /DEPROVISIONED at 2026-10-01T05:00:00.000Z, 5 h after the last day ended; within 24 h required/);
   assert.match(l[1].detail, /account 00u-gus is still active/);
-  // Nobody's name or email reaches a result, nor the key.
-  const all = JSON.stringify(rs);
+  // Nobody's name or email reaches a result's text, nor the key. The people list (P17-b) carries work emails, never a name.
+  const all = JSON.stringify(rs.map(({ population: _, ...r }) => r));
   for (const s of ["Fay", "Gus", "Dana", "acme.example", "bhr-key"]) assert.ok(!all.includes(s), `${s} leaked`);
+  const list = JSON.stringify(of(rs, "bamboohr.people")[0].population);
+  assert.match(list, /acme\.example/);
+  for (const s of ["Fay", "Gus", "Dana", "bhr-key"]) assert.ok(!list.includes(s), `${s} in the people list`);
 });
 
 test("bamboohr.leaver_access_removed: a disable after the window fails; no account passes but is marked incomplete; no IdP named skips", async () => {

@@ -107,6 +107,7 @@ const COMMON_OPTIONS = {
   "http-timeout": { type: "string" },
   verbose: { type: "boolean" },
   debug: { type: "boolean" },
+  "no-account-lists": { type: "boolean" },
 } as const;
 
 /** Sources run side by side, at most this many at once (--concurrency; 1 is the old one-after-another). */
@@ -139,11 +140,13 @@ function usage(sources: readonly Source[]): string {
                 sos-app's log correlation (read only; the agent runs it every 5 minutes while log correlation is on)
   collector run --endpoint <url> --key-id <id> [--key <pem file>] --source ${sources.map((s) => s.name).join("|")}[,...]
                 [source options] [--catalog <checks dir>] [--dry-run] [--out <file>]
-                [--concurrency <1-${MAX_CONCURRENCY}, default ${DEFAULT_CONCURRENCY}>] [--http-timeout <seconds, default ${DEFAULT_HTTP_TIMEOUT_S}>] [--verbose] [--debug]
+                [--concurrency <1-${MAX_CONCURRENCY}, default ${DEFAULT_CONCURRENCY}>] [--http-timeout <seconds, default ${DEFAULT_HTTP_TIMEOUT_S}>] [--verbose] [--debug] [--no-account-lists]
                 [--fedramp-target <id> [--class A|B|C|D] [--cpo-uri <url>]]
   The private key may come from ${KEY_ENV} (PEM text) instead of --key.
   --verbose prints each outbound call (method, host, path with ids as :id; never a query, header or body) and each retry;
   --debug also prints a failed source's stack. A table of every source (checks, calls, retries, time) ends each run.
+  --no-account-lists sends no account or people list for the access review (the <source>.accounts and .people results
+  are then skipped); by default each identity and HR source sends its list into your own tenant.
   Source options:
 ${opts.join("\n")}
   Every run checks in first (an update sos-app names is taken only with a valid Sagentix release signature, and only

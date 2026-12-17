@@ -10,12 +10,43 @@
 //   GET /api/v1/iam/assignees/users, /api/v1/users/{id}/roles                 okta.roles.read
 //   GET /api/v1/users?filter=status eq "ACTIVE"                              okta.users.read
 //   GET /api/v1/logs                                                         okta.logs.read
+//   GET /api/v1/users?filter=status eq "ACTIVE" or ... (all eight statuses)   okta.users.read (accounts, P17-b, below)
+//
+// accounts (soc2-iso-full P17-b, 2026-12-17): the org's account list for an access review in the client's own sos-app
+// tenant (src/accounts.ts), read with scopes the source already holds. "List all users" (developer.okta.com/docs/api/
+// openapi/okta-management/management/tags/user/other/listusers, read 2026-12-17): scope okta.users.read; limit defaults
+// to 200; the after cursor comes from the Link response header; "This operation omits users that have a status of
+// DEPROVISIONED in the response. To return all users, use a filter or search query instead."; with filter, "Returned
+// users include those with the DEPROVISIONED status"; filter takes status with eq, joined by and/or (the page's own
+// example: status eq "LOCKED_OUT" or status eq "RECOVERY"); search reads an eventually consistent datasource, so filter
+// is used. The status enum is ACTIVE, DEPROVISIONED, LOCKED_OUT, PASSWORD_EXPIRED, PROVISIONED, RECOVERY, STAGED,
+// SUSPENDED; lastLogin is "The timestamp of the last login". The read inactive_users makes (ACTIVE only) cannot serve,
+// so the list is one more paged read, filtered on all eight statuses; it is not made when lists are off. Fields used: id,
+// status, lastLogin, profile.email (else profile.login), profile.displayName (else firstName and lastName), as in the
+// page's example response (developer.okta.com/docs/api/openapi/okta-management/management/tags/user/other/getuser, read
+// 2026-12-17).
+//   Roles reuse the super_admins_limited reads: every user in /api/v1/iam/assignees/users holds an admin role, and
+//   "List all user role assignments" (developer.okta.com/docs/api/openapi/okta-management/management/tags/
+//   roleassignmentauser/other/listassignedrolesforuser, read 2026-12-17; okta.roles.read) gives each role's label and
+//   type (every type is an administrator role, SUPER_ADMIN to WORKFLOWS_ADMIN, or CUSTOM) and status ACTIVE|INACTIVE.
+//   roles = the label (else the type) of each role whose status is not INACTIVE; admin = the user holds one.
+//   Status mapping, per "User account status" (help.okta.com/en-us/content/topics/users-groups-profiles/
+//   usgp-end-user-states.htm, read 2026-12-17):
+//     ACTIVE, PASSWORD_EXPIRED (must update the password "before a user is granted access to apps"), RECOVERY (an admin
+//     asked for a password reset), LOCKED_OUT (too many sign-in attempts), PROVISIONED (activation email sent, the user
+//     has not clicked through yet)                                                    -> active: the account keeps its access
+//     SUSPENDED (an admin suspended it; no apps, Admin Console or End-User Dashboard)  -> suspended
+//     STAGED (created, activation not started), DEPROVISIONED (an admin deactivated it) -> disabled
+//   Any other value is sent as active, so a reviewer sees it.
 //
 // Pages follow the Link rel="next" header (or _links.next.href for role assignees); a 429 waits
-// for X-Rate-Limit-Reset. Personal data: counts and Okta user ids only.
+// for X-Rate-Limit-Reset. Personal data: counts and Okta user ids only, except the accounts list, whose population
+// carries emails, names and role names into the client's own tenant (its detail keeps counts only);
+// --no-account-lists turns it off.
 
 import type { Result, Source, SourceContext } from "../types.ts";
-import { DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, linkNext, ok, realSleep, redact, str, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead } from "./readonly_http.ts";
+import { accountsResult, listSkipped, listsWanted, type AccountRow, type AccountStatus } from "../accounts.ts";
+import { DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, linkNext, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead } from "./readonly_http.ts";
 
 export const OKTA_ENV = { domain: "OKTA_DOMAIN", token: "OKTA_API_TOKEN", access: "OKTA_ACCESS_TOKEN" } as const;
 export const DEFAULTS = { maxSuperAdmins: 3, staleDays: 90, minPasswordLength: 12 };
@@ -27,6 +58,17 @@ export const OKTA_CHECKS = [
   "password_policy", "account_lockout", "super_admins_limited", "inactive_users", "system_log_available",
 ] as const;
 type C = (typeof OKTA_CHECKS)[number];
+/** The org's account list for the access review (P17-b), one result per org. */
+export const ACCOUNTS_CHECK = "okta.accounts";
+/** Every user status the List all users reference gives; a filter on them all returns DEPROVISIONED users too. */
+export const USER_STATUSES = ["ACTIVE", "PROVISIONED", "STAGED", "RECOVERY", "PASSWORD_EXPIRED", "LOCKED_OUT", "SUSPENDED", "DEPROVISIONED"] as const;
+export const ALL_USERS = `/api/v1/users?limit=200&filter=${enc(USER_STATUSES.map((x) => `status eq "${x}"`).join(" or "))}`;
+/** Okta user status to the access review's status (mapping and sources in the header). */
+export function accountStatus(s: unknown): AccountStatus {
+  if (s === "SUSPENDED") return "suspended";
+  if (s === "STAGED" || s === "DEPROVISIONED") return "disabled";
+  return "active";
+}
 
 const arrayBody = (b: unknown) => (Array.isArray(b) ? b : undefined);
 const list = (api: RestApi, path: string) => getAll(api, path, arrayBody, (r) => linkNext(r.headers), 100);
@@ -55,7 +97,9 @@ async function rules(api: RestApi, p: Obj) {
   return "error" in r ? r : { items: r.items.filter(isObj).filter(active) };
 }
 
-export async function oktaChecks(api: RestApi, org: string, o: OktaOptions, now: Date): Promise<Result[]> {
+type ListCtx = Pick<SourceContext, "opts" | "now">;
+
+export async function oktaChecks(api: RestApi, org: string, o: OktaOptions, now: Date, lists: ListCtx = { opts: {}, now }): Promise<Result[]> {
   const out = new Emitter<C>("okta", `okta org ${org}`);
 
   // Authenticator enrollment: each active policy requires at least one authenticator besides the password.
@@ -155,6 +199,9 @@ export async function oktaChecks(api: RestApi, org: string, o: OktaOptions, now:
   const holders = await getAll(api, "/api/v1/iam/assignees/users?limit=100",
     (b) => (isObj(b) && Array.isArray(b.value) ? b.value : undefined),
     (r) => linkNext(r.headers) ?? (isObj(r.body) && isObj(r.body._links) && isObj(r.body._links.next) ? str(r.body._links.next.href) : undefined), 50);
+  // The same reads give the account list its roles (below).
+  const roles = new Map<string, string[]>();
+  let rolesUnread: HttpResponse | undefined;
   if ("error" in holders) out.skip("super_admins_limited", holders.error, "users with admin roles");
   else {
     const supers: string[] = [];
@@ -164,7 +211,9 @@ export async function oktaChecks(api: RestApi, org: string, o: OktaOptions, now:
       const r = await api.get(`/api/v1/users/${enc(id)}/roles`);
       if (!ok(r) || !Array.isArray(r.body)) { unread = r; break; }
       if (r.body.some((x) => isObj(x) && x.type === "SUPER_ADMIN")) supers.push(id);
+      roles.set(id, r.body.filter(isObj).filter((x) => x.status !== "INACTIVE").map((x) => str(x.label) ?? str(x.type)).filter((x): x is string => !!x));
     }
+    rolesUnread = unread;
     if (unread) out.skip("super_admins_limited", unread, "a user's roles");
     else {
       const over = supers.length > o.maxSuperAdmins;
@@ -197,7 +246,38 @@ export async function oktaChecks(api: RestApi, org: string, o: OktaOptions, now:
   else out.add("system_log_available", lg.body.length ? "pass" : "fail",
     lg.body.length ? `System Log readable; latest event at ${String(isObj(lg.body[0]) ? lg.body[0].published : "?")}` : "System Log readable but returned no event");
 
+  await accounts(api, holders, roles, rolesUnread, out, lists);
   return out.results;
+}
+
+type Paged = Awaited<ReturnType<typeof list>>;
+
+/** okta.accounts: every user in every status, roles and the admin flag from the admin-role reads super_admins_limited
+ *  made. When those cannot be read in full, the list still travels, marked not complete, and says why. */
+async function accounts(api: RestApi, holders: Paged, roles: Map<string, string[]>, rolesUnread: HttpResponse | undefined, out: Emitter<C>, lists: ListCtx): Promise<void> {
+  const res = out.resource;
+  if (!listsWanted(lists)) { out.results.push(accountsResult(ACCOUNTS_CHECK, res, [], { method: "config-read" }, lists)); return; }
+  const users = await list(api, ALL_USERS);
+  if ("error" in users) {
+    out.results.push(listSkipped(ACCOUNTS_CHECK, res, `account list not sent: users not readable: ${why(users.error)}`, { status: users.error.status, message: why(users.error) }));
+    return;
+  }
+  const notes: string[] = [];
+  let complete = !users.truncated;
+  if ("error" in holders) { complete = false; notes.push(`admin role holders not readable (${why(holders.error)}), so roles and the admin flag are not known`); }
+  else {
+    if (holders.truncated) { complete = false; notes.push("the admin role holders list stopped at 50 pages"); }
+    if (rolesUnread) { complete = false; notes.push(`a user's roles not readable (${why(rolesUnread)}), so some roles are missing`); }
+  }
+  const admins = "error" in holders ? new Set<string>() : new Set(holders.items.filter(isObj).map((u) => String(u.id ?? "")));
+  const rows: AccountRow[] = users.items.filter(isObj).map((u) => {
+    const id = String(u.id ?? "");
+    const p = isObj(u.profile) ? u.profile : {};
+    const name = str(p.displayName) ?? [str(p.firstName), str(p.lastName)].filter(Boolean).join(" ");
+    return { id, email: str(p.email) ?? str(p.login), name, roles: roles.get(id) ?? [], admin: admins.has(id), status: accountStatus(u.status), lastSignIn: str(u.lastLogin) };
+  });
+  const read = listRead({ ...users, truncated: !complete });
+  out.results.push(accountsResult(ACCOUNTS_CHECK, res, rows, read, lists, notes.join("; ")));
 }
 
 export const okta: Source = {
@@ -207,7 +287,7 @@ export const okta: Source = {
     "okta-stale-days": { type: "string", help: `days without sign-in before an ACTIVE user is inactive (default ${DEFAULTS.staleDays})` },
     "okta-min-password-length": { type: "string", help: `minimum password length a password policy must set (default ${DEFAULTS.minPasswordLength})` },
   },
-  emits: OKTA_CHECKS.map((c) => `okta.${c}`),
+  emits: [...OKTA_CHECKS.map((c) => `okta.${c}`), ACCOUNTS_CHECK],
   describe: () => "Okta org in OKTA_DOMAIN (management API v1)",
   async run(ctx: SourceContext) {
     const org = (ctx.env[OKTA_ENV.domain] ?? "(unknown)").replace(/^https:\/\//, "").replace(/\/+$/, "");
@@ -215,7 +295,9 @@ export const okta: Source = {
     const built = given !== undefined ? given : oktaFromEnv(ctx.env);
     if (!built || typeof built === "string") {
       const out = new Emitter<C>("okta", `okta org ${org}`);
-      out.skipAll(OKTA_CHECKS, typeof built === "string" ? built : "no Okta client");
+      const reason = typeof built === "string" ? built : "no Okta client";
+      out.skipAll(OKTA_CHECKS, reason);
+      out.results.push(listSkipped(ACCOUNTS_CHECK, out.resource, reason));
       return out.results;
     }
     const api = withRetry(built, (ctx.clients.sleep as Sleep | undefined) ?? realSleep);
@@ -224,6 +306,6 @@ export const okta: Source = {
       staleDays: intOpt(ctx.opts["okta-stale-days"], DEFAULTS.staleDays),
       minPasswordLength: intOpt(ctx.opts["okta-min-password-length"], DEFAULTS.minPasswordLength),
     };
-    return redact(await oktaChecks(api, org, o, ctx.now), [ctx.env[OKTA_ENV.token], ctx.env[OKTA_ENV.access]]);
+    return redact(await oktaChecks(api, org, o, ctx.now, ctx), [ctx.env[OKTA_ENV.token], ctx.env[OKTA_ENV.access]]);
   },
 };

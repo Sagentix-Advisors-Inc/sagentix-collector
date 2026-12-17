@@ -696,6 +696,8 @@ Six sources read who can sign in and how code changes: `entra`, `okta`, `jumpclo
 
 Personal data stays out. A result carries counts and the vendor's opaque ids (Entra object id, Okta user id, JumpCloud user id, Google user id, GitHub numeric user id), at most ten per failing detail. No result holds a user principal name, email address, login or display name, even in a failing detail. An assessor who needs the person looks the id up in the tenant.
 
+One exception, decided by Sagentix on 2026-12-17 for the quarterly access review: each identity source sends its account list, and each HR source its people list, into your own sos-app organization, as the list attached to one result per system (`google_workspace.accounts`, `entra.accounts`, `okta.accounts`, `aws.accounts`, `atlassian.accounts`, `github.accounts`, `bamboohr.people`, `rippling.people`, `gusto.people`). An account line holds the id, email, name, roles, an admin flag, status and the day of the last sign-in; a person line holds the work email, status, the manager's work email, the last day and the job title, never a name, a personal email or pay. The result's own text still holds counts only. Each list uses a read its source already makes, with no new permission. Run with `--no-account-lists` to keep every list on your machine; those results are then `skipped`.
+
 An identity tenant or a GitHub organization is one part of a system's boundary, so none of these checks shows a whole control alone.
 
 ### Microsoft Entra ID

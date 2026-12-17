@@ -11,16 +11,26 @@
 //   hire_background_check   each person hired in the period has a background check recorded (a date field the customer
 //                           names); skipped when the customer names none, because policy decides who needs one
 //   org_chart_complete      each active person has a manager and a job title, and at most N people have no manager
+//   people                  (P17-b, 2026-12-17) the people list itself, for sos-app's access review: work email, status,
+//                           manager's work email, last day and job title, sent as the result's population (../accounts.ts)
 //
 // Personal data: a person is named by the HR system's employee id. Emails, names and field values other than dates never
-// reach a result; the email is used only to look the person up in the identity provider and the LMS export.
+// reach a result's detail; the email is used to look the person up in the identity provider and the LMS export. Since
+// P17-b (Stéphane's decision of 2026-12-17) the `people` result also carries the list itself into the client's own tenant:
+// work email, status, the manager's work email (the manager's own row in the same list), last day and job title; never a
+// name, a personal email or another field. --no-account-lists keeps it at home.
+//
+// Status for the access review: "active" stays active; "terminated" is terminated; a provider value naming leave is leave;
+// any other value (a hire not started yet: Rippling INIT, HIRED, ACCEPTED) is active, since such a person may already hold
+// an account.
 
 import type { Read, Result, SourceContext } from "../types.ts";
+import { listSkipped, peopleResult, type PersonRow } from "../accounts.ts";
 import { directoryFor, type Account, type Directory } from "./directory.ts";
 import { readTable } from "./lms.ts";
 import { optStr, DAY_MS, firstIds, intOpt, type HttpResponse } from "./readonly_http.ts";
 
-export const HRIS_CHECKS = ["leaver_access_removed", "hire_acknowledgement", "hire_training", "hire_background_check", "org_chart_complete"] as const;
+export const HRIS_CHECKS = ["leaver_access_removed", "hire_acknowledgement", "hire_training", "hire_background_check", "org_chart_complete", "people"] as const;
 export type HrisCheck = (typeof HRIS_CHECKS)[number];
 
 export const HRIS_DEFAULTS = { periodDays: 365, accessHours: 24, trainingDays: 30, maxRoots: 1, maxLookups: 500, course: "security awareness" } as const;
@@ -185,6 +195,9 @@ export async function hrisChecks(prefix: string, resource: string, people: Perso
     }
   }
 
+  // ── The people list (P17-b).
+  out.push(peopleList(`${prefix}.people`, resource, people, read, ctx));
+
   // ── Org chart.
   const active = people.filter((p) => p.status === "active");
   if (!active.length) add("org_chart_complete", resource, "skipped", "the HR system lists no active person; nothing to judge");
@@ -202,5 +215,17 @@ export async function hrisChecks(prefix: string, resource: string, people: Perso
 
 /** Every HR check skipped with the same reason (no credentials, the people list unreadable). */
 export const hrisSkipped = (prefix: string, resource: string, detail: string, r?: HttpResponse): Result[] =>
-  HRIS_CHECKS.map((c) => ({ check: `${prefix}.${c}`, resource, result: "skipped" as const, detail,
-    ...(r ? { method: "config-read" as const, apiError: { status: r.status, message: detail.slice(0, 300) } } : {}) }));
+  HRIS_CHECKS.map((c) => c === "people" ? listSkipped(`${prefix}.people`, resource, detail, r ? { status: r.status, message: detail } : undefined)
+    : ({ check: `${prefix}.${c}`, resource, result: "skipped" as const, detail,
+      ...(r ? { method: "config-read" as const, apiError: { status: r.status, message: detail.slice(0, 300) } } : {}) }));
+
+/** An HR status as the access review reads it (see the header). */
+export const reviewStatus = (s: string): PersonRow["status"] => (s === "terminated" ? "terminated" : /leave/.test(s) ? "leave" : "active");
+
+/** The people list for the access review: each person's manager is named by that manager's own work email. */
+export function peopleList(check: string, resource: string, people: Person[], read: Read, ctx: Pick<SourceContext, "opts" | "now">): Result {
+  const emailOf = new Map(people.filter((p) => p.email).map((p) => [p.id, p.email!]));
+  const rows: PersonRow[] = people.map((p) => ({ email: p.email, status: reviewStatus(p.status), manager: p.managerId ? emailOf.get(p.managerId) : undefined,
+    left: p.status === "terminated" ? p.left : undefined, title: p.title }));
+  return peopleResult(check, resource, rows, { ...read, method: "config-read" }, ctx);
+}

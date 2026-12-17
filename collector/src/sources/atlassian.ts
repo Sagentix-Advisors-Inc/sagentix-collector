@@ -29,11 +29,40 @@
 //
 // Leavers are not judged here: the HR source does it, with "atlassian" among its --<hr>-idp names (directory.ts).
 //
-// Personal data: an account is named by its Atlassian account id, a token or key by its own id; no name or email leaves.
+// Personal data: an account is named by its Atlassian account id, a token or key by its own id; no name or email leaves,
+// except in the account list below, which goes to the client's own sos-app tenant only.
+//
+// ACCOUNT LIST for the access review, check atlassian.accounts (soc2-iso-full P17-b, 2026-12-17). Built from the two user
+// lists the checks above already read, with the scopes already held; no extra call. From the OpenAPI file
+// https://dac-static.atlassian.com/cloud/admin/organization/swagger.v3.json, linked from
+// https://developer.atlassian.com/cloud/admin/organization/rest/intro/ (both read 2026-12-17), and
+// https://developer.atlassian.com/cloud/admin/organization/rest/api-group-users/ and https://developer.atlassian.com/cloud/admin/scopes/
+// (both read 2026-12-17):
+//   GET /admin/v2/orgs/{org}/directories/-/users (read:directories:admin) gives every account in every directory, managed or
+//     not: accountId, name, email, status, accountStatus, membershipStatus, platformRoles ("The admin role IDs of the user":
+//     atlassian/org-admin, atlassian/site-admin, atlassian/user-access-admin, atlassian/ai-access). Its accountType is
+//     documented as "atlassian" only. It is deprecated: "This API is deprecated and will no longer work after June 30, 2027";
+//     the replacement is POST .../directories/{directoryId}/users/search, and this list must move with the checks above.
+//   GET /admin/v1/orgs/{org}/users (read:accounts:admin) gives the managed accounts: account_type (atlassian, customer, app),
+//     account_status (active, inactive, closed), last_active and product_access[].last_active. The latest of those is sent as
+//     lastSignIn (Atlassian records activity, not sign-ins); an account it does not list has none.
+//   Status, from the documented values of `status` ("a composite of accountStatus and membershipStatus"): active -> active;
+//     suspended -> suspended; not_invited (in none of the organization's directories), deactivated (accountStatus inactive)
+//     and for_deletion -> disabled. A value outside those is sent as active and marks the list not complete. An app account
+//     from the v1 list: account_status active -> active, inactive or closed -> disabled.
+//   admin = a platform role of org-admin, site-admin or user-access-admin (ADMIN_ROLES). roles = the platformRoles as given.
+//   App accounts (account_type "app", integrations the organization manages) hold access like a person, so they are listed
+//     with the role "app". Customer accounts (account_type "customer") are Jira Service Management help centre users
+//     ("Can visit help center, submit help requests, and view articles (non-billable)", roleIds in the same file): not
+//     workforce access, so left out and counted in the detail.
+//   Left out, to ask the owner: product roles (atlassian/admin, atlassian/user on each app) come from
+//     GET .../directories/-/users/{accountId}/role-assignments, one call per account; read:directories:admin covers it, but
+//     the call count grows with the organization, so this list carries platform roles only.
 
 import type { Result, Source, SourceContext } from "../types.ts";
+import { accountsResult, listSkipped, type AccountRow, type AccountStatus } from "../accounts.ts";
 import {
-  DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, listRead, ok, optStr, realSleep, redact, str, withRetry,
+  DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, listRead, ok, optStr, realSleep, redact, str, withRetry, why,
   type HttpResponse, type Obj, type RestApi, type Sleep,
 } from "./readonly_http.ts";
 
@@ -42,7 +71,7 @@ export const ATLASSIAN_ENV = { key: "ATLASSIAN_ORG_API_KEY" } as const;
 export const DEFAULTS = { maxOrgAdmins: 4, dormantDays: 90, tokenIdleDays: 90, eventDays: 30 } as const;
 export const ATLASSIAN_CHECKS = [
   "org_admins_limited", "managed_accounts_2sv", "managed_accounts_dormant", "external_users_not_admin", "domain_verified",
-  "user_tokens_expire", "user_tokens_unused", "org_keys_scoped", "audit_events_recorded",
+  "user_tokens_expire", "user_tokens_unused", "org_keys_scoped", "audit_events_recorded", "accounts",
 ] as const;
 type C = (typeof ATLASSIAN_CHECKS)[number];
 const ORG_ID = /^[0-9a-z-]{8,64}$/i;
@@ -75,8 +104,11 @@ export const eventsPath = (org: string) => `/admin/v1/orgs/${enc(org)}/events-st
 const time = (v: unknown) => { const t = typeof v === "string" ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : undefined; };
 const cut = (l: { truncated: boolean }) => (l.truncated ? "; the list was cut short" : "");
 
-/** Judges the people checks, and returns how many active accounts the organization manages (undefined: not readable). */
-async function people(api: RestApi, org: string, o: { dormantDays: number; idp?: string; maxAdmins: number }, out: Emitter<C>, now: Date): Promise<number | undefined> {
+type Paged = Awaited<ReturnType<typeof getAll>>;
+interface UserReads { managed?: number; v2: Paged; v1: Paged }
+
+/** Judges the people checks; returns both user lists and how many active accounts the organization manages (undefined: not readable). */
+async function people(api: RestApi, org: string, o: { dormantDays: number; idp?: string; maxAdmins: number }, out: Emitter<C>, now: Date): Promise<UserReads> {
   const v2 = await getAll(api, `${usersV2(org)}?limit=100`, data, cursorNext(usersV2(org)));
   const users = "error" in v2 ? undefined : v2.items.filter(isObj);
   if ("error" in v2) {
@@ -115,7 +147,7 @@ async function people(api: RestApi, org: string, o: { dormantDays: number; idp?:
 
   const v1 = await getAll(api, usersV1(org), data, cursorNext(usersV1(org)));
   const count = users ? users.filter((u) => u.claimStatus === "managed" && u.status === "active").length : undefined;
-  if ("error" in v1) { out.skip("managed_accounts_dormant", v1.error, "managed accounts"); return count; }
+  if ("error" in v1) { out.skip("managed_accounts_dormant", v1.error, "managed accounts"); return { managed: count, v2, v1 }; }
   const added = new Map((users ?? []).map((u) => [String(u.accountId), time(u.addedToOrg)]));
   const before = now.getTime() - o.dormantDays * DAY_MS;
   // Only an account that opens a product: one with no product access has nothing to take away here.
@@ -132,7 +164,56 @@ async function people(api: RestApi, org: string, o: { dormantDays: number; idp?:
   const detail = `${active.length} active managed account(s) with product access (or with none shown), ${dormant.length} not active in the last ${o.dormantDays} days${firstIds(dormant)}${unknown ? `, ${unknown} never active and with no join date shown` : ""}${cut(v1)}; none required (--atlassian-dormant-days)`;
   if (!active.length) out.add("managed_accounts_dormant", "skipped", "no active managed account with product access; nothing to judge");
   else out.add("managed_accounts_dormant", dormant.length ? "fail" : "pass", detail, out.resource, { ...listRead(v1), ...(unknown ? { complete: false } : {}) });
-  return count;
+  return { managed: count, v2, v1 };
+}
+
+const V2_STATUS: Record<string, AccountStatus> = { active: "active", suspended: "suspended", not_invited: "disabled", deactivated: "disabled", for_deletion: "disabled" };
+const V1_STATUS: Record<string, AccountStatus> = { active: "active", inactive: "disabled", closed: "disabled" };
+/** The latest activity Atlassian records for a managed account, as an ISO time. */
+const lastActive = (u: Obj): string | undefined => {
+  const t = Math.max(time(u.last_active) ?? -Infinity, ...arr(u.product_access).filter(isObj).map((p) => time(p.last_active) ?? -Infinity));
+  return Number.isFinite(t) ? new Date(t).toISOString() : undefined;
+};
+
+/** The account list for the access review, from the two user lists people() read. Counts only in its detail. */
+export function accountList(reads: UserReads, ctx: Pick<SourceContext, "opts" | "now">, resource: string): Result {
+  const check = "atlassian.accounts";
+  if ("error" in reads.v2) return listSkipped(check, resource, `account list not readable: ${why(reads.v2.error)}`, { status: reads.v2.error.status, message: why(reads.v2.error) });
+  const v1 = "error" in reads.v1 ? undefined : reads.v1.items.filter(isObj);
+  const managed = new Map((v1 ?? []).map((u) => [String(u.account_id), u]));
+  const rows: AccountRow[] = [], seen = new Set<string>();
+  let rolesHidden = 0, oddStatus = 0;
+  for (const u of reads.v2.items.filter(isObj)) {
+    const id = str(u.accountId);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const roles = Array.isArray(u.platformRoles) ? u.platformRoles.map(String) : undefined;
+    if (!roles) rolesHidden++;
+    const status = V2_STATUS[String(u.status)];
+    if (!status) oddStatus++;
+    const m = managed.get(id);
+    rows.push({ id, email: str(u.email), name: str(u.name), roles: roles ?? [], admin: (roles ?? []).some((r) => ADMIN_ROLES.has(r)), status: status ?? "active", lastSignIn: m ? lastActive(m) : undefined });
+  }
+  let customers = 0;
+  for (const u of v1 ?? []) {
+    const id = str(u.account_id);
+    if (!id || seen.has(id)) continue;
+    if (u.account_type === "customer") { customers++; continue; }
+    seen.add(id);
+    // An app account, or a managed account the directory list did not show: its platform roles are not known.
+    if (u.account_type !== "app") rolesHidden++;
+    const status = V1_STATUS[String(u.account_status)];
+    if (!status) oddStatus++;
+    rows.push({ id, email: str(u.email), name: str(u.name), roles: u.account_type === "app" ? ["app"] : [], admin: false, status: status ?? "active", lastSignIn: lastActive(u) });
+  }
+  const notes = [
+    "error" in reads.v1 ? `last activity and app accounts not read (HTTP ${reads.v1.error.status} on the managed account list, scope read:accounts:admin)` : "",
+    customers ? `${customers} Jira Service Management customer account(s) left out` : "",
+    rolesHidden ? `platform roles not shown for ${rolesHidden} account(s)` : "",
+    oddStatus ? `${oddStatus} account(s) with an undocumented status, sent as active` : "",
+  ].filter(Boolean).join("; ");
+  const complete = !reads.v2.truncated && !("error" in reads.v1) && !reads.v1.truncated && !rolesHidden && !oddStatus;
+  return accountsResult(check, resource, rows, { ...listRead(reads.v2), complete }, ctx, notes);
 }
 
 async function tokens(api: RestApi, org: string, idleDays: number, out: Emitter<C>, now: Date, managed?: number): Promise<void> {
@@ -183,8 +264,9 @@ export const atlassian: Source = {
     const api = withRetry(built, (ctx.clients.sleep as Sleep | undefined) ?? realSleep);
     const o = ctx.opts, D = DEFAULTS;
 
-    const managed = await people(api, org, { dormantDays: intOpt(o["atlassian-dormant-days"], D.dormantDays), idp: optStr(o["atlassian-idp"]),
+    const reads = await people(api, org, { dormantDays: intOpt(o["atlassian-dormant-days"], D.dormantDays), idp: optStr(o["atlassian-idp"]),
       maxAdmins: intOpt(o["atlassian-max-org-admins"], D.maxOrgAdmins) }, out, ctx.now);
+    const managed = reads.managed;
 
     const dm = await getAll(api, domainsPath(org), data, cursorNext(domainsPath(org)));
     // A key with read:domains:admin got 404 "Organization not found" here on a new organization with no domain
@@ -205,6 +287,7 @@ export const atlassian: Source = {
     if (!events) out.skip("audit_events_recorded", ev, "organization audit log");
     else out.add("audit_events_recorded", events.length ? "pass" : "fail", events.length ? `the organization audit log holds an event of the last ${D.eventDays} days`
       : `the organization audit log shows no event in the last ${D.eventDays} days; without Atlassian Guard or an Enterprise plan it stores none`, out.resource, { method: "log-sample" });
+    out.results.push(accountList(reads, ctx, out.resource));
     return redact(out.results, [ctx.env[ATLASSIAN_ENV.key]]);
   },
 };

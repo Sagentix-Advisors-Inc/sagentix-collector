@@ -47,13 +47,23 @@ export function repoRoutes(full: string, branch: string): Routes {
 export const ORG = { login: "acme", two_factor_requirement_enabled: true, default_repository_permission: "read",
   members_can_create_repositories: true, members_can_create_public_repositories: false, members_can_create_private_repositories: true, members_can_change_repo_visibility: false };
 
+/** Simple User items, shape from docs.github.com/en/rest/orgs/members#list-organization-members, read 2026-12-17
+ *  (login, id, node_id, type, site_admin required; name and email nullable, and null in a list unless public). */
+const user = (id: number, login: string, name: string | null = null) => ({ login, id, node_id: `U_${id}`, avatar_url: `https://avatars.example.com/u/${id}`, gravatar_id: "",
+  url: `https://api.github.com/users/${login}`, html_url: `https://github.com/${login}`, type: "User", site_admin: false, name, email: null, user_view_type: "public" });
+export const OWNERS = [user(1, "owner-one", "Owner One"), user(2, "owner-two")];
+export const MEMBERS = [...OWNERS, user(3, "dev-three", "Dev Three"), user(4, "dev-four")];
+/** An outside collaborator, shape from docs.github.com/en/rest/orgs/outside-collaborators, read 2026-12-17. */
+export const OUTSIDE = [user(77, "contractor", "Contract Person")];
+
 export function strong(): Routes {
   return {
     "/orgs/acme": ok(ORG),
     "/orgs/acme/actions/permissions/workflow": ok({ default_workflow_permissions: "read", can_approve_pull_request_reviews: false }),
     "/orgs/acme/actions/permissions": ok({ enabled_repositories: "all", allowed_actions: "selected", sha_pinning_required: true }),
     "/orgs/acme/actions/permissions/selected-actions": ok({ github_owned_allowed: true, verified_allowed: false, patterns_allowed: ["docker/*", "*/octocat**@*"] }),
-    "/orgs/acme/members?role=admin&per_page=100": ok([{ id: 1, login: "owner-one" }, { id: 2, login: "owner-two" }]),
+    "/orgs/acme/members?role=admin&per_page=100": ok(OWNERS),
+    "/orgs/acme/members?per_page=100": ok(MEMBERS),
     "/orgs/acme/outside_collaborators": ok([]),
     "/orgs/acme/audit-log": ok([{ "@timestamp": Date.parse(daysAgo(0)), action: "repo.create" }]),
     [REPOS1]: ok([{ full_name: "acme/api", archived: false }], { link: `<${GITHUB_BASE}${REPOS2}>; rel="next", <${GITHUB_BASE}${REPOS2}>; rel="last"` }),

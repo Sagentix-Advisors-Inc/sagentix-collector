@@ -64,12 +64,17 @@ export async function runWith(c: Contract, api: RestApi | null, extra: { opts?: 
 export const of = (rs: Result[], id: string) => rs.filter((r) => r.check === id);
 
 /** The tests every REST source must pass. */
+/** A check that carries an account or people list (P17-b). */
+export const LIST_CHECK = /\.(accounts|people)$/;
+
 export function contractSuite(c: Contract): void {
   const api = (over: Routes = {}, calls: string[] = []) => fakeRest(c.base, { ...c.strong(), ...over }, calls);
   const name = c.source.name;
 
+  // A list check (<source>.accounts, <hris>.people, P17-b) carries a list for the access review and never fails; its
+  // source's own tests cover it.
   test(`${name}: every check the source declares has a fail case`, () => {
-    assert.deepEqual(Object.keys(c.fails).map((k) => `${c.prefix}.${k}`).sort(), [...c.source.emits].sort());
+    assert.deepEqual(Object.keys(c.fails).map((k) => `${c.prefix}.${k}`).sort(), [...c.source.emits].filter((e) => !LIST_CHECK.test(e)).sort());
   });
 
   test(`${name}: a well-configured system passes every check`, async () => {

@@ -6,6 +6,7 @@
 // Every page below was read on 2026-12-14. Calls, and the IAM action each needs (all in the SecurityAudit managed policy,
 // version v96, docs.aws.amazon.com/aws-managed-policy/latest/reference/SecurityAudit.html):
 //   sso        ListInstances, ListPermissionSets, DescribePermissionSet     sso:…
+//              (aws.accounts adds the Identity Center reads listed in accounts.ts, read 2026-12-17)
 //   cognito    ListUserPools, DescribeUserPool, ListUserPoolClients,        cognito-idp:…
 //              DescribeUserPoolClient
 //   ecs        ListClusters, ListServices, DescribeServices, ListTasks,     ecs:…
@@ -29,6 +30,8 @@ import { arr, isObj, str } from "../shared-cloud.ts";
 import { awsWhy, errorOf, jsonReq, queryReq, restReq, type Aws } from "./api.ts";
 import type { AwsCheck } from "./checks.ts";
 import { MAX_PAGES, jsonList, objs, queryList, type Obj } from "./read.ts";
+import { listSkipped, noArn } from "../../accounts.ts";
+import { ACCOUNTS_CHECK, identityCenterAccounts, type ListCtx } from "./accounts.ts";
 import { deep, deepText, items, kidText, kids, path, type XNode } from "./xml.ts";
 
 type Out = Results<AwsCheck>;
@@ -53,28 +56,42 @@ export function isoHours(v: string | undefined): number | undefined {
 // lives in the management account; a member account sees it in ListInstances and is refused its permission sets. Identity
 // Center's MFA settings, its identity source and the access portal's session length are in no public read API
 // (API_Operations.html), so they stay a screenshot.
-export async function identityCenter(aws: Aws, out: Out, account: string, rr: string, region: string, maxHours: number): Promise<void> {
+export async function identityCenter(aws: Aws, out: Out, account: string, rr: string, region: string, maxHours: number,
+  lists?: { ctx: ListCtx; seen: Set<string>; ownerOnly?: boolean }): Promise<void> {
   const inst = await jsonList(aws, "sso", region, "ListInstances", "Instances", {});
   if ("error" in inst) return out.skip("identity_center_session_length", rr, `IAM Identity Center instances not listable: ${inst.error}`);
   for (const i of objs(inst)) {
-    const arn = str(i.InstanceArn) ?? "?", owner = str(i.OwnerAccountId);
+    const arn = str(i.InstanceArn) ?? "?", owner = str(i.OwnerAccountId), storeId = str(i.IdentityStoreId);
+    // aws.accounts (accounts.ts): one list per identity store, from its owner account (with --aws-org-role, only there;
+    // a single account run from a delegated administrator lists it too), once however many regions show the instance.
+    const own = !owner || owner === account;
+    const listHere = !!lists && !!storeId && !lists.seen.has(storeId) && (own || !lists.ownerOnly);
+    if (listHere) lists!.seen.add(storeId!);
     const sets = await jsonList(aws, "sso", region, "ListPermissionSets", "PermissionSets", { InstanceArn: arn, MaxResults: 100 });
     if ("error" in sets) {
+      if (listHere && own) out.results.push(listSkipped(ACCOUNTS_CHECK, `identity center ${storeId}`, `permission sets not listable: ${noArn(sets.error)}`));
       out.skip("identity_center_session_length", arn, owner && owner !== account
         ? `the instance belongs to account ${owner}; its permission sets are read there or from a delegated administrator (${sets.error})`
-        : `permission sets not listable: ${sets.error}`);
+        : `permission sets not listable: ${noArn(sets.error)}`);
       continue;
     }
     if (!sets.items.length) out.skip("identity_center_session_length", arn, "the instance has no permission set");
+    const names = new Map<string, string>();
     for (const s of sets.items.map(String)) {
+      names.set(s, s.split("/").pop() ?? s);
       const d = await aws.json(jsonReq("sso", region, "DescribePermissionSet", { InstanceArn: arn, PermissionSetArn: s }));
       if (!d.ok) { out.skip("identity_center_session_length", s, `permission set not readable: ${awsWhy(d.r)}`); continue; }
       const p = isObj(d.o.PermissionSet) ? d.o.PermissionSet : {};
+      if (str(p.Name)) names.set(s, str(p.Name)!);
       // No value is the default of one hour (howtosessionduration.html).
       const raw = str(p.SessionDuration), hours = raw === undefined ? 1 : isoHours(raw);
       if (hours === undefined) { out.skip("identity_center_session_length", s, `SessionDuration ${raw} is not an ISO 8601 duration`); continue; }
       out.add("identity_center_session_length", s, hours <= maxHours ? "pass" : "fail",
         `permission set ${JSON.stringify(p.Name ?? "?")}: session of ${raw ?? "PT1H (default)"}; ${maxHours} hours or less required (--aws-session-max-hours)`);
+    }
+    if (listHere) {
+      const r = await identityCenterAccounts(aws, region, { instanceArn: arn, storeId: storeId!, own }, names, lists!.ctx);
+      if (r) out.results.push(r);
     }
   }
 }

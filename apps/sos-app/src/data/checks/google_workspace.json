@@ -54,6 +54,12 @@
    "title": "Google web sessions end within the allowed length (default 24 hours)",
    "scope": "Every security.session_controls policy the Cloud Identity Policy API lists: webSessionDuration at most --google-max-session-hours (24, a Sagentix default); no policy means Google's 14-day default, and a session that never expires fails. Admin console sessions (fixed at one hour by Google) are not judged. Same scope as Drive sharing. Sources: cloud.google.com/identity/docs/concepts/supported-policy-api-settings and knowledge.workspace.google.com/admin/security/set-session-length-for-google-services (read 2026-11-30).",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "google_workspace.accounts",
+   "title": "Google Workspace accounts are listed in full for the access review",
+   "scope": "Every directory user of the customer (the same users.list read, admin.directory.user.readonly), sent as a list into the client's own tenant for Reviews: Google user id, primary email, full name, Super Admin or Delegated admin, suspended or archived, and the day of the last sign-in. Delegated admins' role names need admin.directory.rolemanagement.readonly, which the collector does not ask for. Passes when every page was read; skipped with --no-account-lists.",
+   "evidenceType": "Report"
   }
  ]
 }

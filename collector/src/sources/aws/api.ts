@@ -3,7 +3,7 @@
 //   query  (IAM, EC2, RDS, STS, ELB,          GET  ?Action=<Get|List|Describe…>&Version=…   XML reply
 //           CloudFormation, CloudWatch, SNS)
 //   json   (CloudTrail, Config, KMS, SSM,     POST x-amz-target: <Service>.<Get|List|Describe…>  JSON reply
-//           ECS, Cognito, Organizations and the others in JSON_TARGET)
+//           ECS, Cognito, Organizations, Identity Store and the others in JSON_TARGET)
 //   rest   (GuardDuty, Security Hub, Backup,  GET  <path>                                  JSON or XML reply
 //           Access Analyzer, S3, S3 Control, Route 53)
 // The client refuses any action whose name does not start with Get, List or Describe, apart from
@@ -157,6 +157,8 @@ const JSON_TARGET: Record<string, string> = {
   logs: "Logs_20140328",
   route53domains: "Route53Domains_v20140515",
   tagging: "ResourceGroupsTaggingAPI_20170126",
+  // targetPrefix of the identitystore 2020-06-15 service model (botocore 1.45.2, read 2026-12-17); aws.accounts only.
+  identitystore: "AWSIdentityStore",
 };
 
 export function jsonReq(service: keyof typeof JSON_TARGET | string, region: string, action: string, payload: unknown): AwsRequest {

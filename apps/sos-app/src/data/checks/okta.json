@@ -62,6 +62,12 @@
    "title": "The System Log is readable and not empty",
    "scope": "Readability only; Okta keeps System Log events for 90 days, and streaming to a SIEM is not visible.",
    "evidenceType": "Audit Record"
+  },
+  {
+   "id": "okta.accounts",
+   "title": "Okta accounts are listed in full for the access review",
+   "scope": "One line per Okta user in every status, deactivated (DEPROVISIONED) included: Okta user id, email (else login), display name, the labels of the admin roles the user holds, an admin flag, status mapped to active, suspended or disabled, and the last sign-in day; group memberships and app assignments are left out. Read with okta.users.read and okta.roles.read, which the source already holds; the list goes to the client's own tenant for Reviews, and the check passes when every account was read.",
+   "evidenceType": "Report"
   }
  ]
 }

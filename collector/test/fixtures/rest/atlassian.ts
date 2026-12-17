@@ -39,3 +39,16 @@ export const C: Contract = {
     audit_events_recorded: { [eventsPath(ORG)]: ok({ data: [], links: {} }) },
   },
 };
+
+// The account list (atlassian.accounts, 2026-12-17). Shape from https://dac-static.atlassian.com/cloud/admin/organization/swagger.v3.json
+// (schemas MultiDirectoryUser and User), linked from https://developer.atlassian.com/cloud/admin/organization/rest/intro/, read 2026-12-17.
+export const dirUser = (id: string, over: Record<string, unknown> = {}) => ({ accountId: id, accountType: "atlassian", status: "active", accountStatus: "active", membershipStatus: "active",
+  addedToOrg: daysAgo(400), name: `Person ${id}`, nickname: id, email: `${id}@example.com`, emailVerified: true, claimStatus: "managed", platformRoles: [], mfaEnabled: true, ...over });
+export const managedUser = (id: string, over: Record<string, unknown> = {}) => ({ account_id: id, account_type: "atlassian", account_status: "active", name: `Person ${id}`, picture: "https://picture.example.com/p.png",
+  email: `${id}@example.com`, access_billable: true, last_active: daysAgo(3), product_access: [{ key: "confluence", name: "Confluence", url: "https://wiki.example.com", last_active: daysAgo(1) }], ...over });
+export const accountRoutes = (): Routes => ({
+  [`${usersV2(ORG)}?limit=100`]: ok({ data: [dirUser("ann", { platformRoles: ["atlassian/org-admin"] }), dirUser("bob", { status: "suspended", membershipStatus: "suspended" })], links: { next: "p2" } }),
+  [`${usersV2(ORG)}?cursor=p2`]: ok({ data: [dirUser("cat", { status: "deactivated", accountStatus: "inactive" }), dirUser("dan", { claimStatus: "unmanaged", status: "not_invited", membershipStatus: "no_membership" })], links: {} }),
+  [usersV1(ORG)]: ok({ data: [managedUser("ann"), managedUser("bob", { last_active: undefined, product_access: [] }), managedUser("bot1", { account_type: "app", email: undefined, name: "Deploy bot", last_active: daysAgo(20), product_access: [] }),
+    managedUser("cust1", { account_type: "customer", product_access: [] })], links: {} }),
+});

@@ -80,14 +80,17 @@ export const aws: Source = {
     const idle = Number(ctx.opts["aws-inactive-days"] ?? DEFAULT_INACTIVE_DAYS);
     const tag = optStr(ctx.opts["aws-environment-tag"]) ?? DEFAULT_ENVIRONMENT_TAG;
     const named = parseEnvironments(list(ctx.opts["aws-environments"])).accounts;
+    const orgRole = optStr(ctx.opts["aws-org-role"]);
+    // aws.accounts: one Identity Center list per identity store across every account read (aws/accounts.ts).
+    const identityStoresSeen = new Set<string>();
     const check = (a: Aws, account: string, environments: ReadonlyMap<string, Environment>) => accountChecks(a, account, {
       regions, keyMaxAgeDays: Number.isFinite(days) && days > 0 ? days : DEFAULT_KEY_MAX_AGE_DAYS,
       inactiveDays: Number.isFinite(idle) && idle > 0 ? idle : DEFAULT_INACTIVE_DAYS, now: ctx.now,
       backupWindowDays: posDays(ctx.opts["aws-backup-window-days"], DEFAULT_BACKUP_WINDOW_DAYS), restoreTestDays: posDays(ctx.opts["aws-restore-test-days"], DEFAULT_RESTORE_TEST_DAYS),
       environments: new Environments(account, environments), environmentTag: tag,
       sessionMaxHours: posDays(ctx.opts["aws-session-max-hours"], DEFAULT_SESSION_MAX_HOURS), driftMaxDays: posDays(ctx.opts["aws-drift-max-days"], DEFAULT_DRIFT_MAX_DAYS),
+      listCtx: { opts: ctx.opts, now: ctx.now }, identityStoresSeen, orgRun: !!orgRole,
     });
-    const orgRole = optStr(ctx.opts["aws-org-role"]);
     if (!orgRole) return scrub(await check(api, who.account, named), secrets);
 
     const org = await orgAccounts(api, tag);

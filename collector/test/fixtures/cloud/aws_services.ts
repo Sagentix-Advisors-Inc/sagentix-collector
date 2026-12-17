@@ -68,12 +68,30 @@ export const alarms = (names: string[] = Object.keys(PATTERNS), o: { enabled?: b
   ? `<Metrics><member><Id>m1</Id><MetricStat><Metric><Namespace>LogMetrics</Namespace><MetricName>${n}</MetricName></Metric></MetricStat></member></Metrics>` : `<MetricName>${n}</MetricName><Namespace>LogMetrics</Namespace>`}</member>`).join("")}</MetricAlarms>`);
 export const topic = (confirmed: number) => reply("GetTopicAttributes", `<Attributes><entry><key>SubscriptionsConfirmed</key><value>${confirmed}</value></entry><entry><key>TopicArn</key><value>${TOPIC}</value></entry></Attributes>`);
 
+// aws.accounts (2026-12-17): Identity Center users and assignments. Shapes from the response syntax and samples of
+// docs.aws.amazon.com/singlesignon/latest/IdentityStoreAPIReference/API_ListUsers.html, API_User.html and
+// API_ListGroupMemberships.html, and docs.aws.amazon.com/singlesignon/latest/APIReference/API_ListAccountAssignments.html,
+// API_ListAccountsForProvisionedPermissionSet.html and API_ListManagedPoliciesInPermissionSet.html, read 2026-12-17.
+export const PS_ADMIN = "arn:aws:sso:::permissionSet/ssoins-1/ps-1", IC_USER_1 = "a1b2c3d4-5678-90ab-cdef-EXAMPLE11111", IC_USER_2 = "a1b2c3d4-5678-90ab-cdef-EXAMPLE55555";
+export const IC_GROUP = "a1b2c3d4-5678-90ab-cdef-EXAMPLE22222", MEMBER_ACCT = "444455556666";
+export const icUser = (id: string, userName: string, email: string, display: string, status?: "ENABLED" | "DISABLED") => ({
+  IdentityStoreId: "d-9", UserId: id, UserArn: `arn:aws:identitystore:::user/${id}`, Revision: "1699564800000", UserName: userName, DisplayName: display,
+  Name: { GivenName: display.split(" ")[0], FamilyName: display.split(" ")[1] }, Emails: [{ Value: email, Type: "work", Primary: true }], ...(status ? { UserStatus: status } : {}) });
+export const IC_USERS = [icUser(IC_USER_1, "john_doe", "john.doe@example.com", "John Doe", "ENABLED"), icUser(IC_USER_2, "mary_major", "mary.major@example.org", "Mary Major", "DISABLED")];
+
 /** One of each service, configured so that every check passes. Keyed "<service> <action>" like strong(). */
 export function serviceRoutes(): Record<string, Route> {
   return {
     "sso ListInstances": json({ Instances: [{ InstanceArn: IDC, IdentityStoreId: "d-9", OwnerAccountId: ACCT, Status: "ACTIVE" }] }),
     "sso ListPermissionSets": json({ PermissionSets: ["arn:aws:sso:::permissionSet/ssoins-1/ps-1"] }),
     "sso DescribePermissionSet": permissionSet("PT4H"),
+    "identitystore ListUsers": json({ Users: IC_USERS }),
+    "sso ListManagedPoliciesInPermissionSet": json({ AttachedManagedPolicies: [{ Arn: "arn:aws:iam::aws:policy/AdministratorAccess", Name: "AdministratorAccess" }] }),
+    "sso ListAccountsForProvisionedPermissionSet": json({ AccountIds: [ACCT, MEMBER_ACCT] }),
+    "sso ListAccountAssignments": (req) => json({ AccountAssignments: JSON.parse(req.body).AccountId === ACCT
+      ? [{ AccountId: ACCT, PermissionSetArn: PS_ADMIN, PrincipalType: "USER", PrincipalId: IC_USER_1 }]
+      : [{ AccountId: MEMBER_ACCT, PermissionSetArn: PS_ADMIN, PrincipalType: "GROUP", PrincipalId: IC_GROUP }] }),
+    "identitystore ListGroupMemberships": json({ GroupMemberships: [{ IdentityStoreId: "d-9", MembershipId: "a1b2c3d4-5678-90ab-cdef-EXAMPLE33333", GroupId: IC_GROUP, MemberId: { UserId: IC_USER_2 } }] }),
     "cognito-idp ListUserPools": json({ UserPools: [{ Id: "us-east-1_AbC", Name: "customers" }] }),
     "cognito-idp DescribeUserPool": userPool(),
     "cognito-idp ListUserPoolClients": json({ UserPoolClients: [{ ClientId: "c1", ClientName: "web", UserPoolId: "us-east-1_AbC" }] }),

@@ -5,11 +5,14 @@ import { atlassianDirectory } from "../src/sources/directory.ts";
 import { bamboohr } from "../src/sources/bamboohr.ts";
 import { contractSuite, daysAgo, fakeRest, of, res, runWith } from "./rest_fakes.ts";
 import { BHR, BOPTS, bambooRoutes, okta } from "./fixtures/local/hris.ts";
-import { C, ORG, account, ok, strong, token, user } from "./fixtures/rest/atlassian.ts";
+import { C, ORG, account, accountRoutes, dirUser, ok, strong, token, user } from "./fixtures/rest/atlassian.ts";
 import { NOW } from "./helpers.ts";
 import type { Routes } from "./rest_fakes.ts";
 
-contractSuite(C);
+// atlassian.accounts carries a list and never fails, so the shared contract (one fail case per check) runs without it;
+// the tests at the end cover it, a 403 and no client included.
+const LIST = "atlassian.accounts";
+contractSuite({ ...C, source: { ...atlassian, emits: atlassian.emits.filter((c) => c !== LIST), run: async (ctx) => (await atlassian.run(ctx)).filter((r) => r.check !== LIST) } });
 
 const run = (over: Routes = {}, opts = {}) => runWith(C, fakeRest(C.base, { ...strong(), ...over }), { opts });
 const one = (rs: Awaited<ReturnType<typeof run>>, c: string) => { const m = of(rs, `atlassian.${c}`); assert.equal(m.length, 1, c); return m[0]; };
@@ -24,7 +27,9 @@ test("atlassian: GET only, the key as Bearer, never to another host; no name or 
   assert.equal(seen.length, 1); assert.equal(seen[0].method, "GET");
   assert.equal((seen[0].headers as Record<string, string>).authorization, "Bearer ATCTT-0123456789");
   assert.equal(atlassianFromEnv({}), "ATLASSIAN_ORG_API_KEY is not set");
-  const all = JSON.stringify(await run());
+  // Only the account list (to the client's own tenant) carries names and emails, and never in its detail.
+  const rs = await run();
+  const all = JSON.stringify(rs.filter((r) => r.check !== LIST)) + one(rs, "accounts").detail;
   for (const s of ["Never Sent", "never sent", "acme.atlassian.net", "u1@"]) assert.ok(!all.includes(s), s);
 });
 
@@ -108,4 +113,40 @@ test("atlassian: a 404 on the domain list (a new organization, seen live 2026-12
   const r = one(await run({ [domainsPath(ORG)]: { status: 404, headers: {}, body: { message: "Organization not found" } } }), "domain_verified");
   assert.equal(r.result, "skipped");
   assert.match(r.detail, /add and verify your domain/);
+});
+
+test("atlassian.accounts: every account in every directory, app accounts with the role app, customers left out", async () => {
+  const r = one(await run(accountRoutes()), "accounts");
+  assert.equal(r.result, "pass"); assert.equal(r.complete, true);
+  const pop = r.population!;
+  assert.equal(pop.kind, "accounts"); assert.equal(pop.complete, true); assert.equal(pop.items.length, 5);
+  const lines = pop.items.map((l) => JSON.parse(l));
+  assert.deepEqual(lines[0], { id: "ann", email: "ann@example.com", name: "Person ann", roles: ["atlassian/org-admin"], admin: true, status: "active", lastSignIn: daysAgo(1).slice(0, 10) });
+  assert.deepEqual(lines.map((l) => [l.id, l.status]), [["ann", "active"], ["bob", "suspended"], ["cat", "disabled"], ["dan", "disabled"], ["bot1", "active"]]);
+  assert.deepEqual(lines[4], { id: "bot1", name: "Deploy bot", roles: ["app"], admin: false, status: "active", lastSignIn: daysAgo(20).slice(0, 10) });
+  assert.equal(lines[1].lastSignIn, undefined);
+  for (const l of pop.items) assert.ok(l.length <= 1000);
+  assert.match(r.detail, /^5 accounts listed .*1 administrator, 3 suspended or disabled, 0 active with no recorded sign-in.*1 Jira Service Management customer account\(s\) left out/);
+});
+
+test("atlassian.accounts: no email or name in the detail", async () => {
+  const r = one(await run(accountRoutes()), "accounts");
+  assert.ok(!/@|Person|Deploy bot/.test(r.detail), r.detail);
+  assert.ok(!r.resource.includes("@"));
+});
+
+test("atlassian.accounts: a refused directory list skips; a refused managed list sends the list, not complete", async () => {
+  const s = one(await run({ ...accountRoutes(), [`${usersV2(ORG)}?limit=100`]: res(403, { message: "Forbidden" }) }), "accounts");
+  assert.equal(s.result, "skipped"); assert.match(s.detail, /HTTP 403/); assert.equal(s.apiError?.status, 403); assert.equal(s.population, undefined);
+  const p = one(await run({ ...accountRoutes(), [usersV1(ORG)]: res(403, { message: "Forbidden" }) }), "accounts");
+  assert.equal(p.result, "pass"); assert.equal(p.complete, false); assert.equal(p.population!.items.length, 4);
+  assert.match(p.detail, /last activity and app accounts not read \(HTTP 403/);
+  const h = one(await run({ ...accountRoutes(), [`${usersV2(ORG)}?cursor=p2`]: ok({ data: [dirUser("eve", { platformRoles: undefined })], links: {} }) }), "accounts");
+  assert.equal(h.complete, false); assert.match(h.detail, /platform roles not shown for 1/);
+});
+
+test("atlassian.accounts: --no-account-lists gives skipped, with no list; no client gives skipped", async () => {
+  const r = one(await run(accountRoutes(), { "no-account-lists": true }), "accounts");
+  assert.equal(r.result, "skipped"); assert.equal(r.population, undefined); assert.match(r.detail, /--no-account-lists/);
+  assert.equal(one(await runWith(C, null), "accounts").result, "skipped");
 });

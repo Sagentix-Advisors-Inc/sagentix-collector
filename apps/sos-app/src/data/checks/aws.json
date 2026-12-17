@@ -394,6 +394,12 @@
    "title": "No snapshot of a production database is shared with a non-production account or made public",
    "scope": "The restore attribute of each manual RDS snapshot and cluster snapshot of a production database, up to 200 a region, against the accounts named as staging or test (docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DescribeDBSnapshotAttributes.html (read 2026-12-14)). An account nobody named, or named with another word (a backup account), gives skipped. Copies made another way (a dump, replication, an export) are not seen.",
    "evidenceType": "Configuration"
+  },
+  {
+   "id": "aws.accounts",
+   "title": "AWS accounts are listed in full for the access review",
+   "scope": "Two lists: every IAM user of each account read (ARN, user name, active when a console password or access key is active, last use of either; the root user and the users' groups and policies are left out), and every IAM Identity Center user of the organization's instance (user name, primary email, display name, ENABLED or DISABLED, each permission set and account assigned directly or through a group, AdministratorAccess marked admin; no last sign-in, which these APIs do not give). It needs iam:GetCredentialReport, identitystore:ListUsers, identitystore:ListGroupMemberships, sso:ListManagedPoliciesInPermissionSet, sso:ListAccountsForProvisionedPermissionSet and sso:ListAccountAssignments, all in SecurityAudit, already held; the list goes to the client's own tenant for Reviews, and the check passes when every account was read.",
+   "evidenceType": "Report"
   }
  ]
 }

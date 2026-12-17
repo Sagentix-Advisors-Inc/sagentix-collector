@@ -26,10 +26,12 @@
 //   backup GET /restore-jobs/ (ListRestoreJobs)               backup:ListRestoreJobs
 //   access-analyzer GET /analyzer (ListAnalyzers)             access-analyzer:ListAnalyzers
 // The checks added on 2026-12-14 are in services.ts and databases.ts, each file with its own list of calls.
+// aws.accounts (2026-12-17) is in accounts.ts: it reuses the credential report and adds the Identity Center reads it lists.
 
 import type { Result } from "../../types.ts";
 import { ADMIN_PORTS, Results, ageDays, arr, isObj, j, rangeHits, str } from "../shared-cloud.ts";
 import { Aws, awsWhy, errorOf, jsonReq, queryReq, restReq, type AwsRequest } from "./api.ts";
+import { iamAccounts, type ListCtx } from "./accounts.ts";
 import { RDS_MORE, productionAccount, productionSnapshots, rdsMore } from "./databases.ts";
 import { DEFAULT_ENVIRONMENT_TAG, Environments, taggedResources } from "./environments.ts";
 import { DEFAULT_DRIFT_MAX_DAYS, DEFAULT_SESSION_MAX_HOURS, cloudFormation, cognito, ecs, identityCenter, loadBalancers, route53, trailAlarms, workSpaces } from "./services.ts";
@@ -54,6 +56,8 @@ export const AWS_CHECKS = [
   "rds_deletion_protection", "rds_minor_upgrades", "rds_password_managed", "rds_tls_required", "rds_multi_az",
   "alarm_root_use", "alarm_iam_changes", "alarm_signin_failures",
   "prod_own_account", "prod_snapshots_stay",
+  // 2026-12-17 (accounts.ts): the account lists for the access review
+  "accounts",
 ] as const;
 export type AwsCheck = (typeof AWS_CHECKS)[number];
 
@@ -69,7 +73,9 @@ export const DEFAULT_RESTORE_TEST_DAYS = 365;
 
 export interface AwsOptions { regions: string[]; keyMaxAgeDays: number; inactiveDays: number; now: Date; backupWindowDays: number; restoreTestDays: number;
   /** 2026-12-14: what the account and the others are used for, the tag that says it, and two limits. */
-  environments?: Environments; environmentTag?: string; sessionMaxHours?: number; driftMaxDays?: number }
+  environments?: Environments; environmentTag?: string; sessionMaxHours?: number; driftMaxDays?: number;
+  /** 2026-12-17: the run's options and time, for aws.accounts (--no-account-lists); no lists without it. */
+  listCtx?: ListCtx; identityStoresSeen?: Set<string>; orgRun?: boolean }
 
 /** What an account without the service reads as, for a check with nothing to judge: skipped, never a pass. */
 const NOTHING: Partial<Record<AwsCheck, string>> = {
@@ -96,7 +102,8 @@ export async function accountChecks(aws: Aws, account: string, o: AwsOptions): P
   const acct = `aws account ${account}`;
   const home = o.regions[0];
   await rootChecks(aws, out, acct);
-  await userChecks(aws, out, acct, o);
+  const rep = await userChecks(aws, out, acct, o);
+  if (o.listCtx) out.results.push(iamAccounts(rep, acct, o.listCtx));
   await passwordPolicy(aws, out, acct);
   await cloudtrail(aws, out, acct, home);
   const accountBlock = await s3AccountBlock(aws, out, acct, account, home);
@@ -121,7 +128,8 @@ export async function accountChecks(aws: Aws, account: string, o: AwsOptions): P
     await flowLogs(aws, out, rr, region);
     await accessAnalyzer(aws, out, rr, region);
     await patchCompliance(aws, out, rr, region);
-    await identityCenter(aws, out, account, rr, region, o.sessionMaxHours ?? DEFAULT_SESSION_MAX_HOURS);
+    await identityCenter(aws, out, account, rr, region, o.sessionMaxHours ?? DEFAULT_SESSION_MAX_HOURS,
+      o.listCtx ? { ctx: o.listCtx, seen: o.identityStoresSeen ?? (o.identityStoresSeen = new Set()), ownerOnly: o.orgRun } : undefined);
     await cognito(aws, out, account, rr, region);
     await ecs(aws, out, rr, region);
     await loadBalancers(aws, out, rr, region);
@@ -213,12 +221,13 @@ async function userIds(aws: Aws): Promise<Map<string, string> | { error: string 
   return ids;
 }
 
-async function userChecks(aws: Aws, out: Out, acct: string, o: AwsOptions) {
+/** The IAM user checks; returns the credential report, which aws.accounts reuses (accounts.ts). */
+async function userChecks(aws: Aws, out: Out, acct: string, o: AwsOptions): Promise<Awaited<ReturnType<typeof credentialReport>>> {
   const rep = await credentialReport(aws);
   const checks: AwsCheck[] = ["iam_users_mfa", "access_keys_rotated", "iam_users_inactive"];
-  if ("error" in rep) { out.skipAll(checks, acct, rep.error); return; }
+  if ("error" in rep) { out.skipAll(checks, acct, rep.error); return rep; }
   const ids = await userIds(aws);
-  if ("error" in ids) { out.skipAll(checks, acct, ids.error); return; }
+  if ("error" in ids) { out.skipAll(checks, acct, ids.error); return rep; }
   const users = rep.rows.filter((r) => r.user !== "<root_account>");
   const idOf = (name: string) => `iam user ${ids.get(name) || "(id not listed)"}`;
   const console = users.filter((u) => u.password_enabled === "true");
@@ -241,6 +250,7 @@ async function userChecks(aws: Aws, out: Out, acct: string, o: AwsOptions) {
   }
   if (!withKeys) out.skip("access_keys_rotated", acct, `${users.length} IAM user(s), none with an active access key`);
   inactiveUsers(out, acct, users, idOf, o);
+  return rep;
 }
 
 /** A credential report date, or undefined for N/A, no_information, not_supported and anything that does not parse. */

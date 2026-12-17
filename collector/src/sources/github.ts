@@ -29,11 +29,37 @@
 //   GET /repos/{o}/{r}/environments                         Repository: Actions (P13: listed under "Actions", read 2026-11-30)
 //   GET /repos/{o}/{r}/secret-scanning/alerts               Repository: Secret scanning alerts (P13, read 2026-11-30)
 //
+//   GET /orgs/{org}/members?per_page=100                     Organization: Members (accounts, P17-b, below)
+//
+// accounts (soc2-iso-full P17-b, 2026-12-17): the organization's account list for an access review in the client's own
+// sos-app tenant (src/accounts.ts). Read with the permission already held, Organization: Members (read): the endpoints
+// are listed under "Organization permissions for "Members"" (docs.github.com/en/rest/authentication/permissions-required-
+// for-fine-grained-personal-access-tokens, read 2026-12-17). "List organization members" (docs.github.com/en/rest/orgs/
+// members#list-organization-members, read 2026-12-17): role all|admin|member (default all), filter all|2fa_disabled|
+// 2fa_insecure (default all; the 2FA filters are for owners only), per_page at most 100; a member token sees concealed
+// and public members alike; each item is a Simple User (login, id, name and email nullable). "List outside collaborators
+// for an organization" (docs.github.com/en/rest/orgs/outside-collaborators, read 2026-12-17): same Simple User items,
+// per_page at most 100. Pages follow the Link header's rel="next" (docs.github.com/en/rest/using-the-rest-api/
+// using-pagination-in-the-rest-api, read 2026-12-17).
+//   One line per member from GET /orgs/{org}/members (role all), id = login. The role=admin read the org_owners_limited
+//   check already makes marks owners: roles ["owner"], admin true; everyone else roles ["member"], admin false. The
+//   outside collaborators read the outside_collaborators check already makes adds one line each, roles
+//   ["outside collaborator"], admin false. Status: these endpoints list current members only, so every line is
+//   "active"; a pending invitation is not a member and is not listed; 2FA disabled is not a status. Not sent: email
+//   (the Simple User email is the person's optional public profile address, not a verified organization address) and
+//   last sign-in (no field on these endpoints). The verified address an identity provider holds lives in GraphQL
+//   Organization.samlIdentityProvider.externalIdentities (docs.github.com/en/enterprise-cloud@latest/graphql/reference/orgs,
+//   read 2026-12-17: visible to organization owners, owners' classic tokens with read:org or admin:org, or a GitHub App
+//   with members read; Enterprise Cloud with SAML only); it needs a GraphQL POST, which this GET-only collector never
+//   makes, so the list is joined to an HR list by login, not by email.
+//
 // Pages follow the Link header; a 429, or a 403 with x-ratelimit-remaining 0 or retry-after, waits
-// and retries. Personal data: counts and numeric GitHub user ids only.
+// and retries. Personal data: counts and numeric GitHub user ids only, except the accounts list, whose population carries
+// logins and display names into the client's own tenant (its detail keeps counts only); --no-account-lists turns it off.
 
 import type { Outcome, Result, Source, SourceContext } from "../types.ts";
-import { optList,
+import { accountsResult, listSkipped, listsWanted, type AccountRow } from "../accounts.ts";
+import { listRead, optList,
   DAY_MS, Emitter, arr, enc, fetchRest, firstIds, getAll, intOpt, isObj, linkNext, ok, realSleep, redact, str, why, withRetry,
   type HttpResponse, type Obj, type RestApi, type Sleep,
 } from "./readonly_http.ts";
@@ -67,6 +93,8 @@ export const REPO_CHECKS = [
   "dependabot_security_updates", "secret_scanning_no_open_alerts", "environment_protection",
 ] as const;
 type C = (typeof ORG_CHECKS)[number] | (typeof REPO_CHECKS)[number];
+/** The organization's account list for the access review (P17-b), one result per organization. */
+export const ACCOUNTS_CHECK = "github.accounts";
 
 const arrayBody = (b: unknown) => (Array.isArray(b) ? b : undefined);
 const list = (api: RestApi, path: string, maxPages = 50) => getAll(api, path, arrayBody, (r) => linkNext(r.headers), maxPages);
@@ -106,7 +134,9 @@ export function githubFromEnv(env: NodeJS.ProcessEnv, fetchFn: typeof fetch = fe
 
 export interface GithubOptions { org: string; repos: string[]; also?: string[]; maxRepos: number; maxOwners: number; maxOutsideCollaborators: number; alertDays: number }
 
-async function orgChecks(api: RestApi, o: GithubOptions, out: Emitter<C>): Promise<void> {
+type ListCtx = Pick<SourceContext, "opts" | "now">;
+
+async function orgChecks(api: RestApi, o: GithubOptions, out: Emitter<C>, lists: ListCtx): Promise<void> {
   const org = enc(o.org);
   const g = await api.get(`/orgs/${org}`);
   const tfa = ok(g) && isObj(g.body) ? g.body.two_factor_requirement_enabled : undefined;
@@ -173,6 +203,8 @@ async function orgChecks(api: RestApi, o: GithubOptions, out: Emitter<C>): Promi
       `${ids.length} outside collaborator(s)${over ? `; user ids${firstIds(ids)}` : ""}; at most ${o.maxOutsideCollaborators} allowed (--github-max-outside-collaborators)`);
   }
 
+  await accounts(api, org, owners, oc, out, lists);
+
   const al = await api.get(`/orgs/${org}/audit-log?per_page=1`);
   if (!ok(al) || !Array.isArray(al.body)) out.add("audit_log_available", "skipped", auditLogSkipped(g, al));
   else {
@@ -180,6 +212,45 @@ async function orgChecks(api: RestApi, o: GithubOptions, out: Emitter<C>): Promi
     out.add("audit_log_available", e ? "pass" : "fail",
       e ? `organization audit log readable; latest event at ${eventTime(e)}` : "organization audit log readable but empty");
   }
+}
+
+type Paged = Awaited<ReturnType<typeof list>>;
+
+/** github.accounts: every member (role all), owners marked from the role=admin read, outside collaborators as their own
+ *  lines. Both of those reads are the ones org_owners_limited and outside_collaborators already made; only the full
+ *  member list is a new GET, with the same permission, and it is not made when lists are off. */
+async function accounts(api: RestApi, org: string, owners: Paged, oc: Paged, out: Emitter<C>, lists: ListCtx): Promise<void> {
+  const res = out.resource;
+  if (!listsWanted(lists)) { out.results.push(accountsResult(ACCOUNTS_CHECK, res, [], { method: "config-read" }, lists)); return; }
+  if ("error" in owners) {
+    out.results.push(listSkipped(ACCOUNTS_CHECK, res, `account list not sent: organization owners not readable: ${why(owners.error)}`, { status: owners.error.status, message: why(owners.error) }));
+    return;
+  }
+  const members = await list(api, `/orgs/${org}/members?per_page=100`);
+  if ("error" in members) {
+    out.results.push(listSkipped(ACCOUNTS_CHECK, res, `account list not sent: organization members not readable: ${why(members.error)}`, { status: members.error.status, message: why(members.error) }));
+    return;
+  }
+  const login = (m: Obj) => str(m.login);
+  const ownerSet = new Set(owners.items.filter(isObj).map(login).filter((l): l is string => !!l));
+  const rows = new Map<string, AccountRow>();
+  const add = (m: Obj, role: "owner" | "member" | "outside collaborator") => {
+    const id = login(m);
+    if (id && !rows.has(id)) rows.set(id, { id, name: str(m.name), roles: [role], admin: role === "owner", status: "active" });
+  };
+  for (const m of members.items.filter(isObj)) add(m, ownerSet.has(login(m) ?? "") ? "owner" : "member");
+  // An owner listed under role=admin but missing from the full list (a change between the two reads) still gets a line.
+  for (const m of owners.items.filter(isObj)) add(m, "owner");
+  const notes: string[] = [];
+  let complete = !members.truncated && !owners.truncated;
+  if ("error" in oc) { complete = false; notes.push(`outside collaborators not readable (${why(oc.error)}), so they are not listed`); }
+  else {
+    if (oc.truncated) complete = false;
+    for (const m of oc.items.filter(isObj)) add(m, "outside collaborator");
+  }
+  notes.push("id is the GitHub login; email and last sign-in are not given by these endpoints");
+  const read = { ...listRead({ ...members, truncated: !complete }), itemsRead: rows.size };
+  out.results.push(accountsResult(ACCOUNTS_CHECK, res, [...rows.values()], read, lists, notes.join("; ")));
 }
 
 /** Why the audit log gave nothing. GitHub: "To use the audit log API, your organization must use GitHub Enterprise
@@ -477,9 +548,9 @@ async function dependencyReview(api: RestApi, p: Protection, branch: string, out
   out.add("dependency_review_gate", verdict, `${flows.length} required workflow(s), none using ${DEPENDENCY_REVIEW_ACTION}, and no required status check named for dependency review on ${branch}; one required; ${views}`, res);
 }
 
-export async function githubChecks(api: RestApi, o: GithubOptions, now: Date, warn: (s: string) => void = () => {}): Promise<Result[]> {
+export async function githubChecks(api: RestApi, o: GithubOptions, now: Date, warn: (s: string) => void = () => {}, opts: SourceContext["opts"] = {}): Promise<Result[]> {
   const out = new Emitter<C>("github", `github org ${o.org}`);
-  await orgChecks(api, o, out);
+  await orgChecks(api, o, out, { opts, now });
   let repos = o.repos.map((r) => (r.includes("/") ? r : `${o.org}/${r}`));
   if (!repos.length) {
     const r = await list(api, `/orgs/${enc(o.org)}/repos?type=all&per_page=100`, Math.ceil(o.maxRepos / 100) + 1);
@@ -511,7 +582,7 @@ export const github: Source = {
     "github-max-outside-collaborators": { type: "string", help: `outside collaborators allowed (default ${DEFAULTS.maxOutsideCollaborators})` },
     "github-alert-days": { type: "string", help: `days an open critical or high Dependabot alert may stay open (default ${DEFAULTS.alertDays})` },
   },
-  emits: [...ORG_CHECKS, ...REPO_CHECKS].map((c) => `github.${c}`),
+  emits: [...[...ORG_CHECKS, ...REPO_CHECKS].map((c) => `github.${c}`), ACCOUNTS_CHECK],
   describe(opts) {
     const org = typeof opts["github-org"] === "string" ? opts["github-org"] : "(no --github-org)";
     const r = listOpt(opts["github-repo"]);
@@ -527,6 +598,7 @@ export const github: Source = {
       const reason = !org ? "--github-org is not given" : typeof built === "string" ? built : "no GitHub client";
       out.skipAll(ORG_CHECKS, reason);
       out.skipAll(REPO_CHECKS, reason, `repo ${org || "(none)"}/(none)`);
+      out.results.push(listSkipped(ACCOUNTS_CHECK, out.resource, reason));
       return out.results;
     }
     const api = withRetry(built, (ctx.clients.sleep as Sleep | undefined) ?? realSleep);
@@ -537,6 +609,6 @@ export const github: Source = {
       maxOutsideCollaborators: intOpt(ctx.opts["github-max-outside-collaborators"], DEFAULTS.maxOutsideCollaborators),
       alertDays: intOpt(ctx.opts["github-alert-days"], DEFAULTS.alertDays),
     };
-    return redact(await githubChecks(api, o, ctx.now, ctx.warn), githubSecrets(ctx.env));
+    return redact(await githubChecks(api, o, ctx.now, ctx.warn, ctx.opts), githubSecrets(ctx.env));
   },
 };

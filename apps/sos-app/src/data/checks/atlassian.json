@@ -58,6 +58,12 @@
    "title": "The Atlassian organization audit log holds events from the last 30 days",
    "scope": "Whether the organization audit log returns an event from the last 30 days. Without Atlassian Guard or an Enterprise plan it stores none.",
    "evidenceType": "Audit Record"
+  },
+  {
+   "id": "atlassian.accounts",
+   "title": "Atlassian accounts are listed in full for the access review",
+   "scope": "Every account in the organization's directories, managed or not, plus app accounts, each with account id, email, name, status, platform roles (org admin, site admin, user access admin) and last activity for managed accounts; Jira Service Management customers and per-app product roles are left out. It needs read:directories:admin and read:accounts:admin, already held; the list goes to the client's own tenant for Reviews, and the check passes when every account was read.",
+   "evidenceType": "Report"
   }
  ]
 }

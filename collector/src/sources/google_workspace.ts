@@ -5,7 +5,19 @@
 //   GET /admin/reports/v1/activity/users/all/applications/admin?maxResults=1   admin.reports.audit.readonly
 //
 // Users are read once with projection=basic; pages follow nextPageToken; a 429 or a 403
-// rateLimitExceeded backs off. Personal data: counts and Google user ids only, never addresses.
+// rateLimitExceeded backs off. Personal data: counts and Google user ids only, never addresses, in every check's detail.
+//
+// The account list (google_workspace.accounts, soc2-iso-full P17-b, Stéphane's decision of 2026-12-17) is built from the
+// same users read and goes to the client's own tenant for the access review (../accounts.ts): id, primaryEmail,
+// name.fullName, the admin flags as roles ("Super Admin" for isAdmin, "Delegated admin" for isDelegatedAdmin), status
+// (suspended is suspended, archived is disabled) and the day of lastLoginTime. Field meanings from the User resource,
+// https://developers.google.com/workspace/admin/directory/reference/rest/v1/users (read 2026-12-17): isAdmin "Indicates
+// a user with super administrator privileges", isDelegatedAdmin "Indicates if the user is a delegated administrator",
+// suspended "Indicates if user is suspended", archived "Indicates if user is archived", lastLoginTime "The last time the
+// user logged into the user's account". The page gives no value for "never"; Google answers 1970-01-01T00:00:00.000Z,
+// which is sent as no sign-in. users.list (.../v1/users/list, read 2026-12-17) takes admin.directory.user.readonly, which
+// the source already holds. Delegated admins' role names come from roleAssignments.list, which needs
+// admin.directory.rolemanagement.readonly; the source does not hold it, so the list names only the two flags.
 //
 // Drive sharing (added 2026-10-20) comes from the Cloud Identity Policy API, the only read-only API that shows
 // it; the Admin SDK Directory and Reports APIs do not. All pages below read 2026-10-20:
@@ -24,6 +36,7 @@
 
 import { readFileSync } from "node:fs";
 import type { Result, Source, SourceContext } from "../types.ts";
+import { accountsResult, listSkipped, type AccountRow } from "../accounts.ts";
 import { cachedToken, googleAssertion, sharedToken, tokenRequest } from "./oauth.ts";
 import { OAUTH_ENV, googleOAuthFromEnv } from "./google_oauth.ts";
 import { DAY_MS, Emitter, enc, fetchRest, firstIds, getAll, intOpt, isObj, ok, realSleep, redact, str, why, withRetry, type HttpResponse, type Obj, type RestApi, type Sleep, listRead, stampRead } from "./readonly_http.ts";
@@ -43,7 +56,7 @@ const NEVER = "1970-01-01T00:00:00.000Z";
 
 export const GOOGLE_CHECKS = [
   "two_step_enrolled", "two_step_enforced", "admins_two_step", "super_admins_limited", "inactive_users", "audit_reports_available",
-  "drive_external_sharing_restricted", "session_length_limited",
+  "drive_external_sharing_restricted", "session_length_limited", "accounts",
 ] as const;
 type C = (typeof GOOGLE_CHECKS)[number];
 
@@ -187,7 +200,16 @@ export async function sessionLengthCheck(api: RestApi | string, customer: string
   return out.results;
 }
 
-export interface GoogleOptions { maxSuperAdmins: number; staleDays: number }
+export interface GoogleOptions { maxSuperAdmins: number; staleDays: number; opts?: SourceContext["opts"] }
+
+/** One directory user as a line of the access review's account list. */
+export function googleAccount(u: Obj): AccountRow {
+  const roles = [u.isAdmin === true ? "Super Admin" : undefined, u.isDelegatedAdmin === true ? "Delegated admin" : undefined];
+  const last = str(u.lastLoginTime);
+  return { id: String(u.id ?? ""), email: str(u.primaryEmail), name: isObj(u.name) ? str(u.name.fullName) : undefined, roles,
+    admin: u.isAdmin === true || u.isDelegatedAdmin === true, status: u.suspended === true ? "suspended" : u.archived === true ? "disabled" : "active",
+    lastSignIn: last && last !== NEVER ? last : undefined };
+}
 
 export async function googleChecks(api: RestApi, customer: string, o: GoogleOptions, now: Date): Promise<Result[]> {
   const out = new Emitter<C>("google_workspace", `workspace customer ${customer}`);
@@ -198,6 +220,7 @@ export async function googleChecks(api: RestApi, customer: string, o: GoogleOpti
 
   if ("error" in users) {
     for (const c of ["two_step_enrolled", "two_step_enforced", "admins_two_step", "super_admins_limited", "inactive_users"] as const) out.skip(c, users.error, "directory users");
+    out.results.push(listSkipped("google_workspace.accounts", `workspace customer ${customer}`, `directory users not readable: ${why(users.error)}`, { status: users.error.status, message: why(users.error) }));
   } else {
     const live = users.items.filter(isObj).filter((u) => u.suspended !== true && u.archived !== true);
     const suspended = users.items.length - live.length;
@@ -233,6 +256,7 @@ export async function googleChecks(api: RestApi, customer: string, o: GoogleOpti
         `${stale.length} of ${live.length} active user(s) have not signed in for ${o.staleDays} days${firstIds(ids(stale))}; ${suspended} suspended or archived not counted; none allowed (--google-stale-days)${trunc}`);
     }
     stampRead(out.results, from, listRead(users));   // every user check reads this one list
+    out.results.push(accountsResult("google_workspace.accounts", `workspace customer ${customer}`, users.items.filter(isObj).map(googleAccount), listRead(users), { opts: o.opts ?? {}, now }));
   }
 
   const rep = await api.get("/admin/reports/v1/activity/users/all/applications/admin?maxResults=1");
@@ -268,6 +292,7 @@ export const googleWorkspace: Source = {
     const o: GoogleOptions = {
       maxSuperAdmins: intOpt(ctx.opts["google-max-super-admins"], DEFAULTS.maxSuperAdmins),
       staleDays: intOpt(ctx.opts["google-stale-days"], DEFAULTS.staleDays),
+      opts: ctx.opts,
     };
     // A client given in ctx.clients (the tests' fake) answers both APIs by absolute URL.
     // With the browser sign-in the Admin SDK client cannot read the Policy API: that check says why, never "not readable".

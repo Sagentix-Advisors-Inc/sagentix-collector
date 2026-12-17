@@ -1,12 +1,14 @@
 // The GitHub source against a fake REST API.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GITHUB_BASE, github, githubFromEnv } from "../src/sources/github.ts";
+import { ACCOUNTS_CHECK, GITHUB_BASE, github, githubFromEnv } from "../src/sources/github.ts";
 import { contractSuite, daysAgo, fakeRest, of, res, runWith, type Contract, type Routes } from "./rest_fakes.ts";
-import { ok, REPOS1, REPOS2, classic, repoRoutes, ORG, strong, A, C } from "./fixtures/rest/github.ts";
+import { ok, REPOS1, REPOS2, classic, repoRoutes, ORG, strong, A, C, OUTSIDE } from "./fixtures/rest/github.ts";
 import type { Result } from "../src/types.ts";
 
-contractSuite(C);
+// The account list never fails (it carries a list, P17-b), so the contract runs without it; its own tests are below.
+contractSuite({ ...C, source: { ...github, emits: github.emits.filter((e) => e !== ACCOUNTS_CHECK),
+  run: async (ctx) => (await github.run(ctx)).filter((r) => r.check !== ACCOUNTS_CHECK) } });
 
 test("github: actions_allowed_restricted fails \"selected\" whose list allows everything (*, */*, */*@*), and passes a real allowlist", async () => {
   for (const pats of [["*"], ["*", "!space-org/action@*"], ["*/*"], ["docker/*", "*/*@*"]]) {
@@ -258,4 +260,73 @@ test("github: environment_protection skips a repository with no environment or n
   assert.equal(pick(await env([{ name: "release", protection_rules: [], deployment_branch_policy: null }])).result, "fail");
   const free = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), [`${A}/environments`]: res(404, { message: "Not Found" }) }));
   assert.equal(of(free, "github.environment_protection").find((x) => x.resource === "repo acme/api")!.result, "skipped");
+});
+
+// github.accounts (soc2-iso-full P17-b, 2026-12-17).
+const accountsOf = (rs: Result[]) => { const a = of(rs, ACCOUNTS_CHECK); assert.equal(a.length, 1); return a[0]; };
+
+test("github: accounts lists every member, owners marked admin, outside collaborators as their own lines", async () => {
+  const rs = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), "/orgs/acme/outside_collaborators": ok(OUTSIDE) }));
+  const r = accountsOf(rs);
+  assert.equal(r.result, "pass", r.detail);
+  assert.equal(r.resource, "github org acme");
+  assert.equal(r.population?.kind, "accounts");
+  assert.equal(r.population?.complete, true);
+  assert.equal(r.complete, true);
+  assert.equal(r.population?.items.length, 5);
+  const lines = r.population!.items.map((x) => JSON.parse(x) as Record<string, unknown>);
+  assert.deepEqual(lines[0], { id: "owner-one", name: "Owner One", roles: ["owner"], admin: true, status: "active" });
+  assert.deepEqual(lines.find((l) => l.id === "dev-four"), { id: "dev-four", roles: ["member"], admin: false, status: "active" });
+  assert.deepEqual(lines.find((l) => l.id === "contractor"), { id: "contractor", name: "Contract Person", roles: ["outside collaborator"], admin: false, status: "active" });
+  for (const l of lines) {
+    assert.equal(typeof l.id, "string");
+    assert.ok(["active", "suspended", "disabled"].includes(l.status as string));
+    assert.ok(Array.isArray(l.roles) && typeof l.admin === "boolean");
+    assert.ok(!("email" in l) && !("lastSignIn" in l));
+  }
+  assert.match(r.detail, /^5 accounts listed for the access review \(2 administrators, 0 suspended or disabled/);
+  assert.match(r.detail, /email and last sign-in are not given/);
+});
+
+test("github: accounts follows Link pages of the member list", async () => {
+  const p2 = "/orgs/acme/members?per_page=100&page=2";
+  const calls: string[] = [];
+  const rs = await runWith(C, fakeRest(GITHUB_BASE, { ...strong(),
+    "/orgs/acme/members?per_page=100": ok([{ login: "owner-one", id: 1 }], { link: `<${GITHUB_BASE}${p2}>; rel="next"` }),
+    [p2]: ok([{ login: "late-member", id: 9 }]) }, calls));
+  assert.ok(calls.includes(p2));
+  const ids = accountsOf(rs).population!.items.map((x) => (JSON.parse(x) as { id: string }).id);
+  assert.deepEqual(ids.sort(), ["late-member", "owner-one", "owner-two"]);
+});
+
+test("github: the accounts detail never carries a login, name or email", async () => {
+  const withEmail = [{ login: "secretive-login", id: 5, name: "Hidden Name", email: "hidden.person@example.com" }];
+  const r = accountsOf(await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), "/orgs/acme/members?per_page=100": ok(withEmail), "/orgs/acme/outside_collaborators": ok(OUTSIDE) })));
+  assert.equal(r.result, "pass");
+  for (const s of ["secretive-login", "Hidden Name", "hidden.person@example.com", "@", "contractor", "owner-one"]) assert.ok(!r.detail.includes(s), `${s} in detail: ${r.detail}`);
+  // A public profile email is not an organization address, so it is not sent either.
+  assert.ok(!JSON.stringify(r.population).includes("hidden.person@example.com"));
+});
+
+test("github: accounts is skipped when the member list answers 403, and incomplete when outside collaborators do", async () => {
+  const denied = accountsOf(await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), "/orgs/acme/members?per_page=100": res(403, { message: "Resource not accessible by personal access token" }) })));
+  assert.equal(denied.result, "skipped");
+  assert.equal(denied.apiError?.status, 403);
+  assert.match(denied.detail, /HTTP 403/);
+  assert.equal(denied.population, undefined);
+  const partial = accountsOf(await runWith(C, fakeRest(GITHUB_BASE, { ...strong(), "/orgs/acme/outside_collaborators": res(403, { message: "Forbidden" }) })));
+  assert.equal(partial.result, "pass");
+  assert.equal(partial.complete, false);
+  assert.equal(partial.population?.complete, false);
+  assert.match(partial.detail, /outside collaborators not readable/);
+  for (const r of [accountsOf(await runWith(C, { get: async () => res(403, { message: "Forbidden" }) })), accountsOf(await runWith(C, null))]) assert.equal(r.result, "skipped");
+});
+
+test("github: --no-account-lists skips accounts and makes no member-list call", async () => {
+  const calls: string[] = [];
+  const r = accountsOf(await runWith(C, fakeRest(GITHUB_BASE, strong(), calls), { opts: { "github-org": "acme", "no-account-lists": true } }));
+  assert.equal(r.result, "skipped");
+  assert.match(r.detail, /--no-account-lists/);
+  assert.equal(r.population, undefined);
+  assert.ok(!calls.includes("/orgs/acme/members?per_page=100"));
 });
