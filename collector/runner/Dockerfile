@@ -26,9 +26,9 @@ ARG PROWLER_VERSION=5.52.0
 # floors in go-module-fixes.txt. update_engines.py moves a version and its commit together; Go moves the day a new
 # patch release is out, since Go's point releases are its security releases.
 # Go: https://go.dev/dl/?mode=json (the sha256 of each linux archive), checked 2026-10-26.
-ARG GO_VERSION=1.27.4
-ARG GO_SHA256_AMD64=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
-ARG GO_SHA256_ARM64=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92
+ARG GO_VERSION=1.27.5
+ARG GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+ARG GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
 # https://github.com/aquasecurity/trivy/releases/tag/v0.76.2
 ARG TRIVY_VERSION=0.76.2
 ARG TRIVY_COMMIT=3f6334d223b52188324af3b9923b4249cd206652
@@ -218,10 +218,13 @@ FROM ${PYTHON_IMAGE}
 # Same exception, collector 0.6.2 (2026-12-10): util-linux (CVE-2026-53613, CVE-2026-13595, CVE-2026-27456) and glibc
 # (CVE-2026-136270, CVE-2026-115819, CVE-2026-121758) were fixed in bookworm-security while the python base was not
 # rebuilt; the image gate failed with every digest current (update_engines.py bases moved only the node base).
+# Same exception, collector 0.8.0 (2026-12-17): shadow-utils' login and passwd (CVE-2026-150246), fixed in
+# bookworm-security as 1:4.13.1+dfsg1-0+deb12u1 while the python base was not rebuilt.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
        libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
        bsdutils libblkid1 libc-bin libc6 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
+       login passwd \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=python /opt/prowler/ /opt/prowler/
 COPY --from=python /opt/scubagoggles/ /opt/scubagoggles/
